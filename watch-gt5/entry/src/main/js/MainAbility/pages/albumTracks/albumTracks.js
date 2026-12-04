@@ -32,6 +32,7 @@ export default {
     onInit(deps) {
         const options = deps || {};
         this._destroyed = false;
+        this._retryTimer = null;
         this._bridge = options.p2pBridge || p2pBridge;
         this._nav = resolveNavigator(options);
         this.offset = typeof this.offset === 'number' && this.offset >= 0 ? this.offset : 0;
@@ -48,11 +49,20 @@ export default {
 
     onDestroy() {
         this._destroyed = true;
+        if (this._retryTimer !== null && this._retryTimer !== undefined) {
+            clearTimeout(this._retryTimer);
+            this._retryTimer = null;
+        }
     },
 
-    loadTracks(rollbackState) {
+    loadTracks(rollbackState, isBusyRetry) {
+        const retrying = isBusyRetry === true;
         if (this.inFlight || !this._bridge || this._destroyed) {
             return;
+        }
+        if (this._retryTimer !== null && this._retryTimer !== undefined) {
+            clearTimeout(this._retryTimer);
+            this._retryTimer = null;
         }
         if (!this.albumId) {
             this.items = [];
@@ -69,12 +79,14 @@ export default {
             limit: 8,
             offset: self.offset
         }).then(function (res) {
-            self.loading = false;
-            self.inFlight = false;
             if (self._destroyed) {
+                self.loading = false;
+                self.inFlight = false;
                 return;
             }
             if (res && res.ok) {
+                self.loading = false;
+                self.inFlight = false;
                 const data = res.data || {};
                 const list = Array.isArray(data.items) ? data.items : [];
                 self.items = list;
@@ -83,15 +95,25 @@ export default {
                 self.isEmpty = list.length === 0;
                 return;
             }
+            const errCode = res && res.error ? res.error : 'PHONE_DISCONNECTED';
+            if (errCode === 'BUSY' && !retrying) {
+                self._retryTimer = setTimeout(function () {
+                    self._retryTimer = null;
+                    self.inFlight = false;
+                    if (!self._destroyed) {
+                        self.loadTracks(rollbackState, true);
+                    }
+                }, 50);
+                return;
+            }
+            self.loading = false;
+            self.inFlight = false;
             if (rollbackState && typeof rollbackState.offset === 'number' && Array.isArray(rollbackState.prevOffsets)) {
                 self.offset = rollbackState.offset;
                 self.prevOffsets = rollbackState.prevOffsets;
                 self.hasPrev = self.prevOffsets.length > 0 || self.offset > 0;
             }
-            const errCode = res && res.error ? res.error : 'PHONE_DISCONNECTED';
-            if (errCode !== 'BUSY') {
-                applyErrorBanner(self, errCode);
-            }
+            applyErrorBanner(self, errCode);
         });
     },
 

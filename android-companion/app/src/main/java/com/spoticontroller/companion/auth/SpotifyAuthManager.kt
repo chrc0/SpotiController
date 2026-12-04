@@ -8,6 +8,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 /**
  * Provides valid and refreshable Spotify OAuth access tokens.
@@ -24,7 +25,7 @@ class SpotifyAuthManager(
     private val clientId: String,
     private val redirectUri: String = DEFAULT_REDIRECT_URI,
     private val tokenStore: TokenStore,
-    private val httpClient: OkHttpClient = OkHttpClient(),
+    private val httpClient: OkHttpClient = defaultHttpClient(),
     private val tokenEndpointUrl: String = DEFAULT_TOKEN_ENDPOINT_URL,
     private val authEndpointUrl: String = DEFAULT_AUTH_ENDPOINT_URL,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -218,6 +219,13 @@ class SpotifyAuthManager(
         const val DEFAULT_TOKEN_ENDPOINT_URL = "https://accounts.spotify.com/api/token"
         const val DEFAULT_REDIRECT_URI = "spoticontroller://callback"
         const val DEFAULT_EXPIRY_SKEW_MS = 30_000L
+
+        internal fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .writeTimeout(3, TimeUnit.SECONDS)
+            .callTimeout(4, TimeUnit.SECONDS)
+            .build()
     }
 }
 

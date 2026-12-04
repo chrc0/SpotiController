@@ -7,14 +7,22 @@ export const WearEngineCode = {
 };
 
 function resolveNativeWearEngine() {
-    if (typeof requireNative === 'function') {
-        try {
-            return requireNative('@system.wearengine');
-        } catch (_err) {
-            return null;
-        }
+    if (typeof requireNative !== 'function') {
+        return null;
     }
-    return null;
+    try {
+        const mod = requireNative('system.wearengine');
+        if (mod) {
+            return mod;
+        }
+    } catch (_err) {
+        // Fall through to @system.wearengine fallback
+    }
+    try {
+        return requireNative('@system.wearengine') || null;
+    } catch (_err2) {
+        return null;
+    }
 }
 
 export class Builder {

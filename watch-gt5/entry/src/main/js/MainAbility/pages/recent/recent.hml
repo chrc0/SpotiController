@@ -15,7 +15,7 @@
     <text class="state-text" if="{{ !loading && !hasError && isEmpty }}">Nenhuma música recente</text>
 
     <list class="track-list" if="{{ !loading && !hasError && !isEmpty }}">
-        <list-item class="track-list-item" for="{{ items }}" tid="id">
+        <list-item class="track-list-item" for="{{ items }}" tid="rowKey">
             <div class="row-card" onclick="onTrackTap($idx)">
                 <text class="item-title">{{ $item.name }}</text>
                 <text class="item-subtitle">{{ $item.artist }}</text>

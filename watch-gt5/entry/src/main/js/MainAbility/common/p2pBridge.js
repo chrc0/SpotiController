@@ -35,6 +35,7 @@ export function createP2pBridge(options) {
     let client = null;
     let receiverRegistered = false;
     let activeRequest = null;
+    let queuedRequest = null;
     let reqCounter = 0;
     let warnedBlankFingerprint = false;
 
@@ -48,6 +49,11 @@ export function createP2pBridge(options) {
             clearTimeout(req.timer);
         }
         req.resolve(result);
+        if (queuedRequest) {
+            const nextReq = queuedRequest;
+            queuedRequest = null;
+            dispatchRequest(nextReq.action, nextReq.payload, nextReq.resolve);
+        }
     }
 
     function handleIncomingMessage(msg) {
@@ -123,34 +129,33 @@ export function createP2pBridge(options) {
 
         let syncFailed = false;
         receiverRegistered = true;
-        client.registerReceiver({
-            onReceiveMessage: function (msg) {
-                handleIncomingMessage(msg);
-            },
-            onSuccess: function () {
-                receiverRegistered = true;
-            },
-            onFailure: function () {
-                syncFailed = true;
-                receiverRegistered = false;
-                settleActive({ ok: false, data: null, error: 'PHONE_DISCONNECTED' });
-            }
-        });
+        try {
+            client.registerReceiver({
+                onReceiveMessage: function (msg) {
+                    handleIncomingMessage(msg);
+                },
+                onSuccess: function () {
+                    receiverRegistered = true;
+                },
+                onFailure: function () {
+                    syncFailed = true;
+                    receiverRegistered = false;
+                    settleActive({ ok: false, data: null, error: 'PHONE_DISCONNECTED' });
+                }
+            });
+        } catch (_err) {
+            syncFailed = true;
+            receiverRegistered = false;
+            settleActive({ ok: false, data: null, error: 'PHONE_DISCONNECTED' });
+        }
 
         return !syncFailed;
     }
 
-    function sendCommand(action, payload) {
-        if (activeRequest) {
-            return Promise.resolve({ ok: false, data: null, error: 'BUSY' });
-        }
-        if (typeof action !== 'string' || action.trim().length === 0) {
-            return Promise.resolve({ ok: false, data: null, error: 'BAD_REQUEST' });
-        }
-
-        const normalizedAction = action.trim();
+    function dispatchRequest(normalizedAction, payload, resolve) {
         if (!ensureReady()) {
-            return Promise.resolve({ ok: false, data: null, error: 'PHONE_DISCONNECTED' });
+            resolve({ ok: false, data: null, error: 'PHONE_DISCONNECTED' });
+            return;
         }
 
         reqCounter += 1;
@@ -168,20 +173,20 @@ export function createP2pBridge(options) {
         const message = new Message();
         message.builder = builder;
 
-        return new Promise(function (resolve) {
-            activeRequest = {
-                id: reqId,
-                action: normalizedAction,
-                timer: null,
-                resolve: resolve
-            };
+        activeRequest = {
+            id: reqId,
+            action: normalizedAction,
+            timer: null,
+            resolve: resolve
+        };
 
-            activeRequest.timer = setTimeout(function () {
-                if (activeRequest && activeRequest.id === reqId) {
-                    settleActive({ ok: false, data: null, error: 'PHONE_DISCONNECTED' });
-                }
-            }, timeoutMs);
+        activeRequest.timer = setTimeout(function () {
+            if (activeRequest && activeRequest.id === reqId) {
+                settleActive({ ok: false, data: null, error: 'PHONE_DISCONNECTED' });
+            }
+        }, timeoutMs);
 
+        try {
             client.send(message, {
                 onSuccess: function () {
                     // Wait for correlated reply in onReceiveMessage or timeout.
@@ -192,13 +197,57 @@ export function createP2pBridge(options) {
                     }
                 }
             });
+        } catch (_err) {
+            if (activeRequest && activeRequest.id === reqId) {
+                settleActive({ ok: false, data: null, error: 'PHONE_DISCONNECTED' });
+            }
+        }
+    }
+
+    function sendCommand(action, payload, options) {
+        if (typeof action !== 'string' || action.trim().length === 0) {
+            return Promise.resolve({ ok: false, data: null, error: 'BAD_REQUEST' });
+        }
+
+        const normalizedAction = action.trim();
+        const isBackground = Boolean(options && options.background === true);
+
+        if (activeRequest) {
+            if (isBackground) {
+                return Promise.resolve({ ok: false, data: null, error: 'BUSY' });
+            }
+            return new Promise(function (resolve) {
+                if (queuedRequest) {
+                    const displaced = queuedRequest;
+                    queuedRequest = null;
+                    displaced.resolve({ ok: false, data: null, error: 'BUSY' });
+                }
+                queuedRequest = {
+                    action: normalizedAction,
+                    payload: payload || {},
+                    resolve: resolve
+                };
+            });
+        }
+
+        return new Promise(function (resolve) {
+            dispatchRequest(normalizedAction, payload || {}, resolve);
         });
     }
 
     function destroy() {
+        if (queuedRequest) {
+            const pending = queuedRequest;
+            queuedRequest = null;
+            pending.resolve({ ok: false, data: null, error: 'PHONE_DISCONNECTED' });
+        }
         settleActive({ ok: false, data: null, error: 'PHONE_DISCONNECTED' });
         if (client && receiverRegistered) {
-            client.unregisterReceiver();
+            try {
+                client.unregisterReceiver();
+            } catch (_err) {
+                // Ignore synchronous teardown errors.
+            }
         }
         receiverRegistered = false;
         client = null;
@@ -210,7 +259,7 @@ export function createP2pBridge(options) {
         init: ensureReady,
         sendCommand: sendCommand,
         isBusy: function () {
-            return activeRequest !== null;
+            return activeRequest !== null || queuedRequest !== null;
         },
         getClient: function () {
             return client;

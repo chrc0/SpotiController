@@ -19,7 +19,9 @@ private class FakeWearEngineGateway : WearEngineGateway {
     var deferPermissionRequest = false
     var deferBondedDevices = false
     var registerFailure: Throwable? = null
+    var sendFailure: Throwable? = null
     var activeMessageHandler: ((String) -> Unit)? = null
+    var connectionChangedHandler: (() -> Unit)? = null
     val sentPayloads = mutableListOf<Pair<String, String>>()
 
     override fun configurePeer(pkgName: String, fingerPrint: String) {
@@ -71,13 +73,27 @@ private class FakeWearEngineGateway : WearEngineGateway {
         activeMessageHandler = null
     }
 
+    override fun registerConnectionMonitor(device: WearDevice, onConnectionChanged: () -> Unit): Any? {
+        connectionChangedHandler = onConnectionChanged
+        return Any()
+    }
+
+    override fun unregisterConnectionMonitor(token: Any) {
+        connectionChangedHandler = null
+    }
+
     override fun sendMessage(
         device: WearDevice,
         payload: String,
         onResult: (Result<Unit>) -> Unit
     ) {
         sentPayloads.add(device.id to payload)
-        onResult(Result.success(Unit))
+        val failure = sendFailure
+        if (failure != null) {
+            onResult(Result.failure(failure))
+        } else {
+            onResult(Result.success(Unit))
+        }
     }
 }
 
@@ -97,7 +113,8 @@ class HuaweiWearEngineTransportTest {
             gateway = gateway,
             peerConfig = PeerConfig(packageName = "com.spoticontroller.watch", fingerPrint = "FF:EE"),
             isDebugBuild = true,
-            warnLogger = { warnings.add(it) }
+            warnLogger = { warnings.add(it) },
+            allowPermissionPrompt = true
         )
         val errors = mutableListOf<Throwable>()
         val received = mutableListOf<Pair<String, String>>()
@@ -131,7 +148,8 @@ class HuaweiWearEngineTransportTest {
             gateway = gateway,
             peerConfig = PeerConfig(packageName = "com.spoticontroller.watch", fingerPrint = "AA:BB"),
             isDebugBuild = true,
-            warnLogger = {}
+            warnLogger = {},
+            allowPermissionPrompt = true
         )
         val errors = mutableListOf<Throwable>()
 
@@ -159,7 +177,8 @@ class HuaweiWearEngineTransportTest {
             gateway = gateway,
             peerConfig = PeerConfig(packageName = "com.spoticontroller.watch", fingerPrint = "AA:BB"),
             isDebugBuild = true,
-            warnLogger = {}
+            warnLogger = {},
+            allowPermissionPrompt = true
         )
         val errors = mutableListOf<Throwable>()
 
@@ -183,7 +202,8 @@ class HuaweiWearEngineTransportTest {
             gateway = gateway,
             peerConfig = PeerConfig(packageName = "com.spoticontroller.watch", fingerPrint = "AA:BB"),
             isDebugBuild = true,
-            warnLogger = {}
+            warnLogger = {},
+            allowPermissionPrompt = true
         )
         val errors = mutableListOf<Throwable>()
 
@@ -233,7 +253,8 @@ class HuaweiWearEngineTransportTest {
             gateway = gateway,
             peerConfig = PeerConfig(packageName = "com.spoticontroller.watch", fingerPrint = "AA:BB"),
             isDebugBuild = true,
-            warnLogger = {}
+            warnLogger = {},
+            allowPermissionPrompt = true
         )
         var readyCount = 0
         val errors = mutableListOf<Throwable>()
@@ -313,5 +334,89 @@ class HuaweiWearEngineTransportTest {
         )
         assertEquals(0, failedReady)
         assertEquals(1, registerErrors.size)
+    }
+
+    @Test
+    fun `background transport does not call requestPermission when DEVICE_MANAGER is missing`() {
+        val gateway = FakeWearEngineGateway().apply {
+            permissionGranted = false
+        }
+        val transport = HuaweiWearEngineTransport(
+            gateway = gateway,
+            peerConfig = PeerConfig(packageName = "com.spoticontroller.watch", fingerPrint = "AA:BB"),
+            isDebugBuild = false,
+            warnLogger = {},
+            allowPermissionPrompt = false
+        )
+        val errors = mutableListOf<Throwable>()
+
+        transport.startListening(
+            onMessage = { _, _ -> },
+            onError = { errors.add(it) }
+        )
+
+        assertEquals(0, gateway.requestPermissionCalls)
+        assertEquals(0, gateway.bondedDevicesCalls)
+        assertEquals(1, errors.size)
+        assertTrue(errors.single() is SecurityException)
+        assertEquals(HuaweiWearEngineTransport.PERMISSION_REQUIRED_MESSAGE, errors.single().message)
+    }
+
+    @Test
+    fun `clears cached activeDevice on sendMessage failure and rediscovers connected device`() {
+        val initialDevice = WearDevice(id = "gt5-1", name = "Watch GT 5", isConnected = true, nativeHandle = "dev1")
+        val reconnectedDevice = WearDevice(id = "gt5-2", name = "Watch GT 5", isConnected = true, nativeHandle = "dev2")
+        val gateway = FakeWearEngineGateway().apply {
+            permissionGranted = true
+            bondedDevicesResult = Result.success(listOf(initialDevice))
+        }
+        val transport = HuaweiWearEngineTransport(
+            gateway = gateway,
+            peerConfig = PeerConfig(packageName = "com.spoticontroller.watch", fingerPrint = "AA:BB"),
+            isDebugBuild = false,
+            warnLogger = {}
+        )
+
+        transport.startListening(onMessage = { _, _ -> }, onError = {})
+        assertEquals(1, gateway.bondedDevicesCalls)
+
+        // First send fails -> activeDevice must be cleared
+        gateway.sendFailure = IllegalStateException("Watch BLE disconnected")
+        var firstResult: Result<Unit>? = null
+        transport.sendMessage("gt5-1", "payload-1") { firstResult = it }
+        assertTrue(firstResult?.isFailure == true)
+
+        // Next send must re-query bondedDevices instead of using stale cached device
+        gateway.sendFailure = null
+        gateway.bondedDevicesResult = Result.success(listOf(reconnectedDevice))
+        var secondResult: Result<Unit>? = null
+        transport.sendMessage("gt5-1", "payload-2") { secondResult = it }
+        assertTrue(secondResult?.isSuccess == true)
+        assertEquals(2, gateway.bondedDevicesCalls)
+        assertEquals("gt5-2" to "payload-2", gateway.sentPayloads.last())
+    }
+
+    @Test
+    fun `connection monitor reports disconnect when active device becomes disconnected`() {
+        val connected = WearDevice(id = "gt5-1", name = "Watch GT 5", isConnected = true, nativeHandle = "dev1")
+        val disconnected = WearDevice(id = "gt5-1", name = "Watch GT 5", isConnected = false, nativeHandle = "dev1")
+        val gateway = FakeWearEngineGateway().apply {
+            permissionGranted = true
+            bondedDevicesResult = Result.success(listOf(connected))
+        }
+        val transport = HuaweiWearEngineTransport(
+            gateway = gateway,
+            peerConfig = PeerConfig(packageName = "com.spoticontroller.watch", fingerPrint = "AA:BB"),
+            isDebugBuild = false,
+            warnLogger = {}
+        )
+        val errors = mutableListOf<Throwable>()
+
+        transport.startListening(onMessage = { _, _ -> }, onError = { errors.add(it) })
+        gateway.bondedDevicesResult = Result.success(listOf(disconnected))
+        gateway.connectionChangedHandler?.invoke()
+
+        assertEquals(1, errors.size)
+        assertTrue(errors.single().message?.contains("lost", ignoreCase = true) == true)
     }
 }

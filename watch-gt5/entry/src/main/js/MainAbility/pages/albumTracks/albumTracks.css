@@ -8,16 +8,16 @@
 }
 
 .header {
-    width: 260px;
+    width: 224px;
     height: 48px;
-    margin-top: 26px;
+    margin-top: 36px;
     flex-direction: row;
     justify-content: space-between;
     align-items: center;
 }
 
 .back-btn {
-    width: 98px;
+    width: 96px;
     height: 40px;
     border-radius: 20px;
     background-color: #282828;
@@ -26,7 +26,8 @@
 }
 
 .title {
-    width: 150px;
+    width: 120px;
+    height: 28px;
     font-size: 20px;
     color: #1DB954;
     text-align: right;
@@ -83,14 +84,14 @@
 }
 
 .track-list {
-    width: 376px;
+    width: 324px;
     height: 274px;
     margin-top: 8px;
     flex-direction: column;
 }
 
 .track-list-item {
-    width: 376px;
+    width: 324px;
     height: 76px;
     flex-direction: column;
     justify-content: center;
@@ -98,7 +99,7 @@
 }
 
 .row-card {
-    width: 364px;
+    width: 324px;
     height: 66px;
     padding-left: 16px;
     padding-right: 16px;
@@ -110,14 +111,16 @@
 }
 
 .item-title {
-    width: 332px;
+    width: 292px;
+    height: 26px;
     font-size: 20px;
     color: #FFFFFF;
     text-overflow: ellipsis;
 }
 
 .item-subtitle {
-    width: 332px;
+    width: 292px;
+    height: 22px;
     margin-top: 2px;
     font-size: 16px;
     color: #B3B3B3;

@@ -21,6 +21,9 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import com.huawei.wearengine.HiWear
+import com.huawei.wearengine.auth.AuthCallback
+import com.huawei.wearengine.auth.Permission
 import com.spoticontroller.companion.auth.EncryptedPrefsTokenStore
 import com.spoticontroller.companion.auth.PkceHelper
 import com.spoticontroller.companion.auth.SpotifyAuthManager
@@ -48,7 +51,7 @@ class MainActivity : AppCompatActivity() {
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-            startBridgeServiceNow()
+            ensureWearEnginePermissionAndStartBridge()
         }
 
     private val bridgeStatusListener: (BridgeStatus) -> Unit = { status ->
@@ -326,7 +329,51 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         }
-        startBridgeServiceNow()
+        ensureWearEnginePermissionAndStartBridge()
+    }
+
+    private fun ensureWearEnginePermissionAndStartBridge() {
+        try {
+            val authClient = HiWear.getAuthClient(this)
+            authClient.checkPermission(Permission.DEVICE_MANAGER)
+                .addOnSuccessListener { granted ->
+                    if (granted == true) {
+                        startBridgeServiceNow()
+                    } else {
+                        authClient.requestPermission(
+                            object : AuthCallback {
+                                override fun onOk(permissions: Array<Permission>?) {
+                                    val ok = permissions?.any { it.name == Permission.DEVICE_MANAGER.name } == true
+                                    runOnUiThread {
+                                        if (ok) {
+                                            startBridgeServiceNow()
+                                        } else {
+                                            bridgeStatusView.text =
+                                                "Service: Stopped\nDetail: Grant Wear Engine permission in app"
+                                        }
+                                    }
+                                }
+
+                                override fun onCancel() {
+                                    runOnUiThread {
+                                        bridgeStatusView.text =
+                                            "Service: Stopped\nDetail: Grant Wear Engine permission in app"
+                                    }
+                                }
+                            },
+                            Permission.DEVICE_MANAGER,
+                        ).addOnFailureListener {
+                            // If Huawei Health / Wear Engine prompt cannot open, start service to surface exact error.
+                            runOnUiThread { startBridgeServiceNow() }
+                        }
+                    }
+                }
+                .addOnFailureListener {
+                    startBridgeServiceNow()
+                }
+        } catch (_: Throwable) {
+            startBridgeServiceNow()
+        }
     }
 
     private fun startBridgeServiceNow() {

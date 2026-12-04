@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createP2pClient } from '../entry/src/main/js/MainAbility/common/wearengine.js';
+import { createNavigator } from '../entry/src/main/js/MainAbility/common/navigation.js';
 import { createP2pBridge, p2pBridge } from '../entry/src/main/js/MainAbility/common/p2pBridge.js';
 import indexPage from '../entry/src/main/js/MainAbility/pages/index/index.js';
 import appLifecycle from '../entry/src/main/js/MainAbility/app.js';
@@ -96,13 +97,22 @@ test('all Watch GT 5 JS files under MainAbility are JerryScript-safe', () => {
     }
 });
 
-test('config.json registers all 4 Watch GT 5 pages', () => {
+test('config.json registers all 4 Watch GT 5 pages and launcher skills', () => {
     const cfg = JSON.parse(fs.readFileSync(configJsonPath, 'utf8'));
     assert.deepEqual(cfg.module.js[0].pages, [
         'pages/index/index',
         'pages/recent/recent',
         'pages/albums/albums',
         'pages/albumTracks/albumTracks'
+    ]);
+    const mainAbility = cfg.module.abilities.find((a) => a.name === '.MainAbility');
+    assert.ok(mainAbility, '.MainAbility must exist');
+    assert.equal(mainAbility.visible, true);
+    assert.deepEqual(mainAbility.skills, [
+        {
+            actions: ['action.system.home'],
+            entities: ['entity.system.home']
+        }
     ]);
 });
 
@@ -314,7 +324,7 @@ test('maps registerReceiver failure to PHONE_DISCONNECTED and retries on next co
     bridge.destroy();
 });
 
-test('rejects concurrent sendCommand with BUSY while request is in flight', async () => {
+test('rejects concurrent background sendCommand with BUSY while request is in flight', async () => {
     const nativeEngine = createFakeNativeWearEngine();
     const bridge = createP2pBridge({
         timeoutMs: 200,
@@ -322,11 +332,11 @@ test('rejects concurrent sendCommand with BUSY while request is in flight', asyn
         peerConfig: { packageName: 'com.spoticontroller.companion', fingerPrint: 'AA:BB' }
     });
 
-    const firstPromise = bridge.sendCommand('GET_STATE');
+    const firstPromise = bridge.sendCommand('GET_STATE', {}, { background: true });
     assert.equal(bridge.isBusy(), true);
 
-    const concurrentRes = await bridge.sendCommand('CMD_NEXT');
-    assert.deepEqual(concurrentRes, { ok: false, data: null, error: 'BUSY' });
+    const concurrentBgRes = await bridge.sendCommand('GET_STATE', {}, { background: true });
+    assert.deepEqual(concurrentBgRes, { ok: false, data: null, error: 'BUSY' });
     assert.equal(nativeEngine.calls.filter((c) => c.op === 'send').length, 1);
 
     const req = JSON.parse(nativeEngine.calls.find((c) => c.op === 'send').options.message);
@@ -336,6 +346,145 @@ test('rejects concurrent sendCommand with BUSY while request is in flight', asyn
     assert.equal(bridge.isBusy(), false);
 
     bridge.destroy();
+});
+
+test('queues foreground request behind active background poll and displaces older queued request with BUSY', async () => {
+    const nativeEngine = createFakeNativeWearEngine();
+    const bridge = createP2pBridge({
+        timeoutMs: 500,
+        createP2pClient: () => createP2pClient({ nativeEngine }),
+        peerConfig: { packageName: 'com.spoticontroller.companion', fingerPrint: 'AA:BB' }
+    });
+
+    // Active background poll
+    const bgPromise = bridge.sendCommand('GET_STATE', {}, { background: true });
+    assert.equal(bridge.isBusy(), true);
+
+    // First foreground tap queues behind background poll
+    const firstQueuedPromise = bridge.sendCommand('CMD_VOLUME', { percent: 40 });
+    // Second foreground tap displaces first queued tap with BUSY
+    const secondQueuedPromise = bridge.sendCommand('CMD_NEXT', {});
+
+    const displacedRes = await firstQueuedPromise;
+    assert.deepEqual(displacedRes, { ok: false, data: null, error: 'BUSY' });
+    assert.equal(nativeEngine.calls.filter((c) => c.op === 'send').length, 1);
+
+    // Settle active background poll -> CMD_NEXT runs automatically
+    const req1 = JSON.parse(nativeEngine.calls.filter((c) => c.op === 'send')[0].options.message);
+    assert.equal(req1.action, 'GET_STATE');
+    nativeEngine.emitReceive(JSON.stringify({ id: req1.id, ok: true, data: { track: 'Old' } }));
+
+    const bgRes = await bgPromise;
+    assert.deepEqual(bgRes, { ok: true, data: { track: 'Old' }, error: null });
+
+    const sendCallsAfterBg = nativeEngine.calls.filter((c) => c.op === 'send');
+    assert.equal(sendCallsAfterBg.length, 2);
+    const req2 = JSON.parse(sendCallsAfterBg[1].options.message);
+    assert.equal(req2.action, 'CMD_NEXT');
+    nativeEngine.emitReceive(JSON.stringify({ id: req2.id, ok: true, data: {} }));
+
+    const fgRes = await secondQueuedPromise;
+    assert.deepEqual(fgRes, { ok: true, data: {}, error: null });
+    assert.equal(bridge.isBusy(), false);
+
+    bridge.destroy();
+});
+
+test('requireNative requests system.router and system.wearengine without @ prefix first, falling back to @', () => {
+    const previousRequireNative = globalThis.requireNative;
+    const requested = [];
+    try {
+        globalThis.requireNative = (name) => {
+            requested.push(name);
+            if (name === 'system.router') {
+                return { replace() {} };
+            }
+            if (name === 'system.wearengine') {
+                return { send() {}, registerReceiver() {}, unregisterReceiver() {}, ping() {} };
+            }
+            return null;
+        };
+
+        const nav = createNavigator();
+        assert.equal(nav.goRecent(), true);
+        assert.deepEqual(requested, ['system.router']);
+
+        requested.length = 0;
+        const client = createP2pClient();
+        client.ping({ onSuccess() {}, onFailure() {} });
+        assert.deepEqual(requested, ['system.wearengine']);
+
+        // Verify fallback to @system.* only when non-@ returns falsy
+        requested.length = 0;
+        globalThis.requireNative = (name) => {
+            requested.push(name);
+            if (name === '@system.router') return { replace() {} };
+            if (name === '@system.wearengine') return { ping() {} };
+            return null;
+        };
+        assert.equal(nav.goIndex(), true);
+        client.ping({ onSuccess() {}, onFailure() {} });
+        assert.deepEqual(requested, ['system.router', '@system.router', 'system.wearengine', '@system.wearengine']);
+    } finally {
+        if (previousRequireNative === undefined) {
+            delete globalThis.requireNative;
+        } else {
+            globalThis.requireNative = previousRequireNative;
+        }
+    }
+});
+
+test('catches synchronous throws in registerReceiver, send, and unregisterReceiver cleanly', async () => {
+    let throwOnRegister = true;
+    let throwOnSend = false;
+    let throwOnUnregister = false;
+    const regAttempts = [];
+
+    const throwingClient = {
+        setPeerPkgName() {},
+        setPeerFingerPrint() {},
+        registerReceiver(cb) {
+            regAttempts.push('register');
+            if (throwOnRegister) {
+                throw new Error('sync register failure');
+            }
+            if (cb && cb.onSuccess) cb.onSuccess({ code: 0 });
+        },
+        send() {
+            if (throwOnSend) {
+                throw new Error('sync send failure');
+            }
+        },
+        unregisterReceiver() {
+            if (throwOnUnregister) {
+                throw new Error('sync unregister failure');
+            }
+        }
+    };
+
+    const bridge = createP2pBridge({
+        timeoutMs: 200,
+        createP2pClient: () => throwingClient,
+        peerConfig: { packageName: 'com.spoticontroller.companion', fingerPrint: 'AA:BB' }
+    });
+
+    // 1) Synchronous throw in registerReceiver resets receiverRegistered and settles PHONE_DISCONNECTED
+    const regErrRes = await bridge.sendCommand('PING');
+    assert.deepEqual(regErrRes, { ok: false, data: null, error: 'PHONE_DISCONNECTED' });
+    assert.equal(bridge.isBusy(), false);
+
+    // 2) Next call re-attempts registerReceiver; synchronous throw in send settles PHONE_DISCONNECTED
+    throwOnRegister = false;
+    throwOnSend = true;
+    const sendErrRes = await bridge.sendCommand('CMD_NEXT');
+    assert.equal(regAttempts.length, 2);
+    assert.deepEqual(sendErrRes, { ok: false, data: null, error: 'PHONE_DISCONNECTED' });
+    assert.equal(bridge.isBusy(), false);
+
+    // 3) Synchronous throw in unregisterReceiver during destroy does not throw
+    throwOnUnregister = true;
+    assert.doesNotThrow(() => bridge.destroy());
+    assert.equal(bridge.isBusy(), false);
 });
 
 test('destroy() unregisters receiver, settles in-flight request, and allows clean re-init', async () => {

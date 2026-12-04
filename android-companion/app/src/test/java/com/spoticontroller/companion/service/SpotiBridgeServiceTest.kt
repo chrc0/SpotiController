@@ -1,5 +1,6 @@
 package com.spoticontroller.companion.service
 
+import com.spoticontroller.companion.auth.SpotifyAuthManager
 import com.spoticontroller.companion.p2p.P2pProtocol
 import com.spoticontroller.companion.p2p.P2pTransport
 import com.spoticontroller.companion.spotify.ApiError
@@ -7,6 +8,7 @@ import com.spoticontroller.companion.spotify.ApiResult
 import com.spoticontroller.companion.spotify.CompactAlbum
 import com.spoticontroller.companion.spotify.CompactPlayback
 import com.spoticontroller.companion.spotify.CompactTrack
+import com.spoticontroller.companion.spotify.SpotifyApiClient
 import com.spoticontroller.companion.spotify.SpotifyControllerBackend
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -17,6 +19,7 @@ import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class SpotiBridgeServiceTest {
 
@@ -109,8 +112,129 @@ class SpotiBridgeServiceTest {
         assertTrue(transport.sentMessages.single().second.contains("NO_ACTIVE_DEVICE"))
     }
 
+    @Test
+    fun `BridgeSession retries with backoff after disconnect and recovers on reconnect`() {
+        val scheduler = Executors.newSingleThreadScheduledExecutor()
+        try {
+            val attempts = AtomicInteger(0)
+            val readyLatch = CountDownLatch(1)
+            val statuses = mutableListOf<BridgeStatus>()
+
+            val transport = object : P2pTransport {
+                override fun startListening(
+                    onMessage: (deviceId: String, payload: String) -> Unit,
+                    onError: (Throwable) -> Unit,
+                    onReady: () -> Unit,
+                ) {
+                    val attempt = attempts.incrementAndGet()
+                    if (attempt < 3) {
+                        onError(IllegalStateException("No connected Huawei wearable device found"))
+                    } else {
+                        onReady()
+                        readyLatch.countDown()
+                    }
+                }
+
+                override fun stopListening() = Unit
+
+                override fun sendMessage(
+                    deviceId: String,
+                    payload: String,
+                    onResult: (Result<Unit>) -> Unit,
+                ) = Unit
+            }
+
+            val session = BridgeSession(
+                transport = transport,
+                protocol = P2pProtocol(StubBackend()),
+                executor = executor,
+                isDebugBuild = false,
+                isFingerPrintConfigured = true,
+                onStatusChanged = { synchronized(statuses) { statuses.add(it) } },
+                scheduler = scheduler,
+                retryDelaysMs = listOf(15L, 15L, 15L),
+                maxRetries = 5,
+            )
+
+            session.start()
+            assertTrue("Timed out waiting for reconnect recovery", readyLatch.await(2, TimeUnit.SECONDS))
+            assertEquals(3, attempts.get())
+            synchronized(statuses) {
+                assertEquals(BridgeSession.STATUS_LISTENING, statuses.last().detail)
+            }
+            session.stop()
+        } finally {
+            scheduler.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `BridgeSession stops retrying on SecurityException and cancels pending retry on stop`() {
+        val scheduler = Executors.newSingleThreadScheduledExecutor()
+        try {
+            // 1) SecurityException does not schedule retry
+            val secTransport = DeferredTransport().apply {
+                syncErrorOnStart = SecurityException("Grant Wear Engine permission in app")
+            }
+            val secSession = BridgeSession(
+                transport = secTransport,
+                protocol = P2pProtocol(StubBackend()),
+                executor = executor,
+                isDebugBuild = false,
+                isFingerPrintConfigured = true,
+                onStatusChanged = {},
+                scheduler = scheduler,
+                retryDelaysMs = listOf(15L),
+                maxRetries = 3,
+            )
+            secSession.start()
+            Thread.sleep(60)
+            assertEquals(1, secTransport.startCalls)
+            secSession.stop()
+
+            // 2) stop() cancels pending retry
+            val retryTransport = DeferredTransport().apply {
+                syncErrorOnStart = IllegalStateException("Watch disconnected")
+            }
+            val retrySession = BridgeSession(
+                transport = retryTransport,
+                protocol = P2pProtocol(StubBackend()),
+                executor = executor,
+                isDebugBuild = false,
+                isFingerPrintConfigured = true,
+                onStatusChanged = {},
+                scheduler = scheduler,
+                retryDelaysMs = listOf(120L),
+                maxRetries = 3,
+            )
+            retrySession.start()
+            assertEquals(1, retryTransport.startCalls)
+            retrySession.stop()
+            Thread.sleep(180)
+            assertEquals(1, retryTransport.startCalls)
+        } finally {
+            scheduler.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `bridge HTTP clients configure fail-fast 3s socket timeouts and 4s call timeout`() {
+        val clients = listOf(
+            SpotiBridgeService.createBridgeHttpClient(),
+            SpotifyApiClient.defaultHttpClient(),
+            SpotifyAuthManager.defaultHttpClient(),
+        )
+        for (client in clients) {
+            assertEquals(3_000, client.connectTimeoutMillis)
+            assertEquals(3_000, client.readTimeoutMillis)
+            assertEquals(3_000, client.writeTimeoutMillis)
+            assertEquals(4_000, client.callTimeoutMillis)
+        }
+    }
+
     private class DeferredTransport : P2pTransport {
         var syncErrorOnStart: Throwable? = null
+        var startCalls = 0
         private var messageCallback: ((String, String) -> Unit)? = null
         private var errorCallback: ((Throwable) -> Unit)? = null
         private var readyCallback: (() -> Unit)? = null
@@ -122,6 +246,7 @@ class SpotiBridgeServiceTest {
             onError: (Throwable) -> Unit,
             onReady: () -> Unit,
         ) {
+            startCalls++
             messageCallback = onMessage
             errorCallback = onError
             readyCallback = onReady

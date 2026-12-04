@@ -1,4 +1,4 @@
-// JerryScript-safe Lite Wearable router wrapper (@system.router only supports replace on Lite Wearable).
+// JerryScript-safe Lite Wearable router wrapper (system.router only supports replace on Lite Wearable).
 
 export const ROUTES = {
     INDEX: 'pages/index/index',
@@ -8,14 +8,22 @@ export const ROUTES = {
 };
 
 function resolveNativeRouter() {
-    if (typeof requireNative === 'function') {
-        try {
-            return requireNative('@system.router');
-        } catch (_err) {
-            return null;
-        }
+    if (typeof requireNative !== 'function') {
+        return null;
     }
-    return null;
+    try {
+        const mod = requireNative('system.router');
+        if (mod) {
+            return mod;
+        }
+    } catch (_err) {
+        // Fall through to @system.router fallback
+    }
+    try {
+        return requireNative('@system.router') || null;
+    } catch (_err2) {
+        return null;
+    }
 }
 
 export function createNavigator(routerOverride) {

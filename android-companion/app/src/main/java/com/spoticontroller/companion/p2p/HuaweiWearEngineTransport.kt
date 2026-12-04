@@ -9,6 +9,9 @@ import com.huawei.wearengine.auth.Permission
 import com.huawei.wearengine.common.WearEngineErrorCode
 import com.huawei.wearengine.device.Device
 import com.huawei.wearengine.device.DeviceClient
+import com.huawei.wearengine.monitor.MonitorClient
+import com.huawei.wearengine.monitor.MonitorItem
+import com.huawei.wearengine.monitor.MonitorListener
 import com.huawei.wearengine.p2p.Message
 import com.huawei.wearengine.p2p.P2pClient
 import com.huawei.wearengine.p2p.Receiver
@@ -44,6 +47,8 @@ interface WearEngineGateway {
     ): Any
 
     fun unregisterReceiver(token: Any)
+    fun registerConnectionMonitor(device: WearDevice, onConnectionChanged: () -> Unit): Any? = null
+    fun unregisterConnectionMonitor(token: Any) {}
     fun sendMessage(device: WearDevice, payload: String, onResult: (Result<Unit>) -> Unit)
 }
 
@@ -55,6 +60,7 @@ class HuaweiWearEngineGateway(context: Context) : WearEngineGateway {
     private val authClient: AuthClient by lazy { HiWear.getAuthClient(appContext) }
     private val deviceClient: DeviceClient by lazy { HiWear.getDeviceClient(appContext) }
     private val p2pClient: P2pClient by lazy { HiWear.getP2pClient(appContext) }
+    private val monitorClient: MonitorClient by lazy { HiWear.getMonitorClient(appContext) }
 
     override fun configurePeer(pkgName: String, fingerPrint: String) {
         p2pClient.setPeerPkgName(pkgName)
@@ -127,6 +133,27 @@ class HuaweiWearEngineGateway(context: Context) : WearEngineGateway {
         p2pClient.unregisterReceiver(receiver)
     }
 
+    override fun registerConnectionMonitor(device: WearDevice, onConnectionChanged: () -> Unit): Any? {
+        val nativeDevice = device.nativeHandle as? Device ?: return null
+        val listener = MonitorListener { _, item, _ ->
+            if (item == null || item.name == MonitorItem.MONITOR_ITEM_CONNECTION.name) {
+                onConnectionChanged()
+            }
+        }
+        return runCatching {
+            monitorClient.register(nativeDevice, MonitorItem.MONITOR_ITEM_CONNECTION, listener)
+                .addOnFailureListener { err ->
+                    Log.w(HuaweiWearEngineTransport.TAG, "MonitorClient.register failed", err)
+                }
+            listener
+        }.getOrNull()
+    }
+
+    override fun unregisterConnectionMonitor(token: Any) {
+        val listener = token as? MonitorListener ?: return
+        runCatching { monitorClient.unregister(listener) }
+    }
+
     override fun sendMessage(
         device: WearDevice,
         payload: String,
@@ -167,15 +194,18 @@ class HuaweiWearEngineTransport(
     private val gateway: WearEngineGateway,
     private val peerConfig: PeerConfig = PeerConfig(),
     private val isDebugBuild: Boolean = BuildConfig.DEBUG,
-    private val warnLogger: (String) -> Unit = { msg -> Log.w(TAG, msg) }
+    private val warnLogger: (String) -> Unit = { msg -> Log.w(TAG, msg) },
+    private val allowPermissionPrompt: Boolean = false,
 ) : P2pTransport {
 
     constructor(
         context: Context,
-        peerConfig: PeerConfig = PeerConfig()
+        peerConfig: PeerConfig = PeerConfig(),
+        allowPermissionPrompt: Boolean = false,
     ) : this(
         gateway = HuaweiWearEngineGateway(context),
-        peerConfig = peerConfig
+        peerConfig = peerConfig,
+        allowPermissionPrompt = allowPermissionPrompt,
     )
 
     private val sessionCounter = AtomicLong(0L)
@@ -185,6 +215,9 @@ class HuaweiWearEngineTransport(
 
     @Volatile
     private var activeReceiverToken: Any? = null
+
+    @Volatile
+    private var activeMonitorToken: Any? = null
 
     @Volatile
     private var activeDevice: WearDevice? = null
@@ -244,6 +277,26 @@ class HuaweiWearEngineTransport(
                         )
                         if (activeSessionId == sessionId) {
                             activeReceiverToken = token
+                            val monitorToken = gateway.registerConnectionMonitor(targetDevice) {
+                                if (activeSessionId != sessionId) return@registerConnectionMonitor
+                                gateway.fetchBondedDevices { checkResult ->
+                                    if (activeSessionId != sessionId) return@fetchBondedDevices
+                                    val stillConnected = checkResult.getOrNull()?.any {
+                                        it.isConnected && (it.id == targetDevice.id || it.name == targetDevice.name)
+                                    } == true
+                                    if (!stillConnected) {
+                                        if (activeDevice === targetDevice) {
+                                            activeDevice = null
+                                        }
+                                        onError(IllegalStateException("Watch connection lost"))
+                                    }
+                                }
+                            }
+                            if (activeSessionId == sessionId) {
+                                activeMonitorToken = monitorToken
+                            } else if (monitorToken != null) {
+                                gateway.unregisterConnectionMonitor(monitorToken)
+                            }
                         } else {
                             gateway.unregisterReceiver(token)
                         }
@@ -269,6 +322,8 @@ class HuaweiWearEngineTransport(
                 onSuccess = { alreadyGranted ->
                     if (alreadyGranted) {
                         onGranted()
+                    } else if (!allowPermissionPrompt) {
+                        onError(SecurityException(PERMISSION_REQUIRED_MESSAGE))
                     } else {
                         gateway.requestDeviceManagerPermission { decisionResult ->
                             if (activeSessionId != sessionId) return@requestDeviceManagerPermission
@@ -299,6 +354,11 @@ class HuaweiWearEngineTransport(
         sessionCounter.incrementAndGet()
         activeSessionId = 0L
         activeDevice = null
+        val monitorToken = activeMonitorToken
+        activeMonitorToken = null
+        if (monitorToken != null) {
+            gateway.unregisterConnectionMonitor(monitorToken)
+        }
         val token = activeReceiverToken ?: return
         activeReceiverToken = null
         gateway.unregisterReceiver(token)
@@ -311,9 +371,15 @@ class HuaweiWearEngineTransport(
     ) {
         val cached = activeDevice
         if (cached != null && cached.isConnected && (cached.id == deviceId || cached.name == deviceId)) {
-            gateway.sendMessage(cached, payload, onResult)
+            gateway.sendMessage(cached, payload) { sendResult ->
+                if (sendResult.isFailure && activeDevice === cached) {
+                    activeDevice = null
+                }
+                onResult(sendResult)
+            }
             return
         }
+        activeDevice = null
         gateway.fetchBondedDevices { result ->
             result.fold(
                 onSuccess = { devices ->
@@ -321,19 +387,29 @@ class HuaweiWearEngineTransport(
                         it.isConnected && (it.id == deviceId || it.name == deviceId)
                     } ?: devices.firstOrNull { it.isConnected }
                     if (target == null) {
+                        activeDevice = null
                         onResult(Result.failure(IllegalStateException("Target device $deviceId not connected")))
                         return@fold
                     }
                     activeDevice = target
-                    gateway.sendMessage(target, payload, onResult)
+                    gateway.sendMessage(target, payload) { sendResult ->
+                        if (sendResult.isFailure && activeDevice === target) {
+                            activeDevice = null
+                        }
+                        onResult(sendResult)
+                    }
                 },
-                onFailure = { err -> onResult(Result.failure(err)) }
+                onFailure = { err ->
+                    activeDevice = null
+                    onResult(Result.failure(err))
+                }
             )
         }
     }
 
     companion object {
-        private const val TAG = "HuaweiWearEngine"
+        internal const val TAG = "HuaweiWearEngine"
         const val DEFAULT_DEVICE_ID = "watch-gt5"
+        const val PERMISSION_REQUIRED_MESSAGE = "Grant Wear Engine permission in app"
     }
 }

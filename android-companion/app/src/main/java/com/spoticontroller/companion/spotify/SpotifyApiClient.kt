@@ -14,6 +14,7 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 /**
  * Backend contract consumed by [com.spoticontroller.companion.p2p.P2pProtocol].
@@ -45,7 +46,7 @@ interface SpotifyControllerBackend {
  */
 class SpotifyApiClient(
     private val tokenProvider: AccessTokenProvider,
-    private val httpClient: OkHttpClient = OkHttpClient(),
+    private val httpClient: OkHttpClient = defaultHttpClient(),
     private val baseUrl: String = DEFAULT_BASE_URL,
 ) : SpotifyControllerBackend {
     private val json = Json { ignoreUnknownKeys = true }
@@ -452,5 +453,12 @@ class SpotifyApiClient(
             if (trimmed.length <= maxLen) return trimmed
             return if (maxLen <= 3) trimmed.take(maxLen) else trimmed.take(maxLen - 3) + "..."
         }
+
+        internal fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .writeTimeout(3, TimeUnit.SECONDS)
+            .callTimeout(4, TimeUnit.SECONDS)
+            .build()
     }
 }

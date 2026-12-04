@@ -23,7 +23,7 @@
         </list-item>
     </list>
 
-    <div class="pager-row">
+    <div class="pager-row" if="{{ !loading && !hasError }}">
         <input class="page-btn" type="button" value="< Ant" onclick="onPrevPageTap" if="{{ hasPrev }}" />
         <input class="page-btn-disabled" type="button" value="< Ant" else />
         <input class="page-btn-right" type="button" value="Prox >" onclick="onNextPageTap" if="{{ hasMore }}" />

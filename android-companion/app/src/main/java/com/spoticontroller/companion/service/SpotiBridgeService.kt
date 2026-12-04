@@ -21,10 +21,14 @@ import com.spoticontroller.companion.p2p.P2pProtocol
 import com.spoticontroller.companion.p2p.P2pTransport
 import com.spoticontroller.companion.p2p.PeerConfig
 import com.spoticontroller.companion.spotify.SpotifyApiClient
+import okhttp3.OkHttpClient
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 data class BridgeStatus(
     val isRunning: Boolean,
@@ -43,12 +47,28 @@ internal class BridgeSession(
     private val isFingerPrintConfigured: Boolean,
     private val onStatusChanged: (BridgeStatus) -> Unit,
     private val errorLogger: (String, Throwable) -> Unit = { _, _ -> },
+    private val scheduler: ScheduledExecutorService? = null,
+    private val retryDelaysMs: List<Long> = DEFAULT_RETRY_DELAYS_MS,
+    private val maxRetries: Int = DEFAULT_MAX_RETRIES,
 ) {
     @Volatile
     private var stopped = false
 
+    private val retryLock = Any()
+    private var retryAttempt = 0
+    private var retryFuture: ScheduledFuture<*>? = null
+
     fun start() {
-        stopped = false
+        synchronized(retryLock) {
+            stopped = false
+            retryAttempt = 0
+            cancelRetryLocked()
+        }
+        attemptStart()
+    }
+
+    private fun attemptStart() {
+        if (stopped) return
         onStatusChanged(BridgeStatus(isRunning = true, detail = STATUS_CONNECTING))
 
         runCatching {
@@ -103,9 +123,16 @@ internal class BridgeSession(
                                 detail = "Wear Engine waiting: ${err.message ?: err::class.java.simpleName}",
                             )
                         )
+                        if (err !is SecurityException) {
+                            scheduleRetry()
+                        }
                     }
                 },
                 onReady = {
+                    synchronized(retryLock) {
+                        retryAttempt = 0
+                        cancelRetryLocked()
+                    }
                     if (!stopped) {
                         val readyDetail = if (isDebugBuild && !isFingerPrintConfigured) {
                             "$STATUS_LISTENING (warning: WATCH_APP_FINGERPRINT blank)"
@@ -125,12 +152,54 @@ internal class BridgeSession(
                         detail = "Wear Engine unavailable: ${err.message ?: err::class.java.simpleName}",
                     )
                 )
+                if (err !is SecurityException) {
+                    scheduleRetry()
+                }
             }
         }
     }
 
+    private fun scheduleRetry() {
+        val activeScheduler = scheduler ?: return
+        synchronized(retryLock) {
+            if (stopped || activeScheduler.isShutdown) return
+            val existing = retryFuture
+            if (existing != null && !existing.isDone) return
+            if (retryAttempt >= maxRetries || retryDelaysMs.isEmpty()) {
+                onStatusChanged(BridgeStatus(isRunning = true, detail = STATUS_RETRY_EXHAUSTED))
+                return
+            }
+            val delayMs = retryDelaysMs[minOf(retryAttempt, retryDelaysMs.lastIndex)]
+            retryAttempt += 1
+            try {
+                retryFuture = activeScheduler.schedule(
+                    {
+                        synchronized(retryLock) {
+                            retryFuture = null
+                        }
+                        if (!stopped) {
+                            attemptStart()
+                        }
+                    },
+                    delayMs,
+                    TimeUnit.MILLISECONDS,
+                )
+            } catch (err: RejectedExecutionException) {
+                errorLogger("Reconnect retry ignored after scheduler shutdown", err)
+            }
+        }
+    }
+
+    private fun cancelRetryLocked() {
+        retryFuture?.cancel(false)
+        retryFuture = null
+    }
+
     fun stop() {
-        stopped = true
+        synchronized(retryLock) {
+            stopped = true
+            cancelRetryLocked()
+        }
         runCatching { transport.stopListening() }
         onStatusChanged(BridgeStatus(isRunning = false, detail = STATUS_STOPPED))
     }
@@ -139,6 +208,9 @@ internal class BridgeSession(
         const val STATUS_CONNECTING = "Connecting to Wear Engine..."
         const val STATUS_LISTENING = "Listening for Watch GT 5"
         const val STATUS_STOPPED = "Stopped"
+        const val STATUS_RETRY_EXHAUSTED = "Watch disconnected — tap Restart Bridge Service to retry"
+        val DEFAULT_RETRY_DELAYS_MS: List<Long> = listOf(2_000L, 4_000L, 8_000L, 15_000L, 30_000L)
+        const val DEFAULT_MAX_RETRIES = 60
     }
 }
 
@@ -149,6 +221,7 @@ internal class BridgeSession(
 class SpotiBridgeService : Service() {
 
     private val requestExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val retryScheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
     private var activeSession: BridgeSession? = null
 
     override fun onCreate() {
@@ -192,6 +265,7 @@ class SpotiBridgeService : Service() {
 
     override fun onDestroy() {
         stopBridge()
+        retryScheduler.shutdownNow()
         requestExecutor.shutdownNow()
         super.onDestroy()
     }
@@ -212,6 +286,10 @@ class SpotiBridgeService : Service() {
             Log.e(TAG, "Failed to start foreground service", err)
             updateStatus(BridgeStatus(isRunning = false, detail = "Foreground permission error: ${err.message}"))
             false
+        } catch (err: IllegalStateException) {
+            Log.e(TAG, "Failed to start foreground service from background state", err)
+            updateStatus(BridgeStatus(isRunning = false, detail = "Foreground service start blocked: ${err.message}"))
+            false
         }
 
     private fun startBridge() {
@@ -219,15 +297,24 @@ class SpotiBridgeService : Service() {
 
         val clientId = getConfiguredClientId(this)
         val tokenStore = EncryptedPrefsTokenStore(this)
+        val httpClient = createBridgeHttpClient()
         val authManager = SpotifyAuthManager(
             clientId = clientId,
             redirectUri = BuildConfig.SPOTIFY_REDIRECT_URI,
             tokenStore = tokenStore,
+            httpClient = httpClient,
         )
-        val apiClient = SpotifyApiClient(tokenProvider = authManager)
+        val apiClient = SpotifyApiClient(
+            tokenProvider = authManager,
+            httpClient = httpClient,
+        )
         val protocol = P2pProtocol(apiClient)
         val peerConfig = PeerConfig()
-        val p2p = HuaweiWearEngineTransport(this, peerConfig)
+        val p2p = HuaweiWearEngineTransport(
+            context = this,
+            peerConfig = peerConfig,
+            allowPermissionPrompt = false,
+        )
 
         val session = BridgeSession(
             transport = p2p,
@@ -237,6 +324,7 @@ class SpotiBridgeService : Service() {
             isFingerPrintConfigured = peerConfig.isFingerPrintConfigured,
             onStatusChanged = ::updateStatus,
             errorLogger = { msg, err -> Log.w(TAG, msg, err) },
+            scheduler = retryScheduler,
         )
         activeSession = session
         session.start()
@@ -333,5 +421,12 @@ class SpotiBridgeService : Service() {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit().putString(KEY_SPOTIFY_CLIENT_ID, clientId.trim()).apply()
         }
+
+        internal fun createBridgeHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .writeTimeout(3, TimeUnit.SECONDS)
+            .callTimeout(4, TimeUnit.SECONDS)
+            .build()
     }
 }

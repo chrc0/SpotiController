@@ -70,6 +70,7 @@ export default {
         this._pollTimer = null;
         this._active = false;
         this._destroyed = false;
+        this._stateSeq = 0;
         this._pollIntervalMs = typeof options.pollIntervalMs === 'number' && options.pollIntervalMs > 0
             ? options.pollIntervalMs
             : DEFAULT_POLL_INTERVAL_MS;
@@ -185,8 +186,14 @@ export default {
             return;
         }
         const self = this;
-        this._bridge.sendCommand('GET_STATE', {}).then(function (res) {
+        const isBackground = isPoll === true;
+        const requestSeq = this._stateSeq || 0;
+        const sendOptions = isBackground ? { background: true } : undefined;
+        this._bridge.sendCommand('GET_STATE', {}, sendOptions).then(function (res) {
             if (self._destroyed) {
+                return;
+            }
+            if (isBackground && (self.inFlight || requestSeq !== (self._stateSeq || 0))) {
                 return;
             }
             if (res && res.ok) {
@@ -194,7 +201,7 @@ export default {
                 return;
             }
             const errCode = res && res.error ? res.error : 'PHONE_DISCONNECTED';
-            if (isPoll && errCode === 'BUSY') {
+            if (isBackground && errCode === 'BUSY') {
                 return;
             }
             applyErrorBanner(self, errCode);
@@ -207,6 +214,7 @@ export default {
         }
         const self = this;
         self.inFlight = true;
+        self._stateSeq = (self._stateSeq || 0) + 1;
         this._bridge.sendCommand(action, payload || {}).then(function (res) {
             self.inFlight = false;
             if (self._destroyed) {
@@ -237,11 +245,17 @@ export default {
     },
 
     onPrevTap() {
-        this._sendControlCommand('CMD_PREV', {});
+        const self = this;
+        this._sendControlCommand('CMD_PREV', {}, function () {
+            self.refreshState(false);
+        });
     },
 
     onNextTap() {
-        this._sendControlCommand('CMD_NEXT', {});
+        const self = this;
+        this._sendControlCommand('CMD_NEXT', {}, function () {
+            self.refreshState(false);
+        });
     },
 
     onVolumeDownTap() {

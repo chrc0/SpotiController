@@ -8,6 +8,8 @@ import indexPage from '../entry/src/main/js/MainAbility/pages/index/index.js';
 import recentPage from '../entry/src/main/js/MainAbility/pages/recent/recent.js';
 import albumsPage from '../entry/src/main/js/MainAbility/pages/albums/albums.js';
 import albumTracksPage from '../entry/src/main/js/MainAbility/pages/albumTracks/albumTracks.js';
+import { createP2pClient } from '../entry/src/main/js/MainAbility/common/wearengine.js';
+import { createP2pBridge } from '../entry/src/main/js/MainAbility/common/p2pBridge.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const mainAbilityDir = path.resolve(__dirname, '../entry/src/main/js/MainAbility');
@@ -183,48 +185,50 @@ test('index: Play/Pause, Prev, Next, Volume -/+ clamping 0..100, Shuffle, Repeat
     assert.deepEqual(bridge.calls[1], { action: 'CMD_PLAY_PAUSE', payload: { currentlyPlaying: false } });
     assert.equal(page.isPlaying, true);
 
-    // Next & Prev
+    // Next & Prev (each triggers a fresh GET_STATE refresh on success)
     page.onNextTap();
     await flushPromises();
     assert.deepEqual(bridge.calls[2], { action: 'CMD_NEXT', payload: {} });
+    assert.deepEqual(bridge.calls[3], { action: 'GET_STATE', payload: {} });
 
     page.onPrevTap();
     await flushPromises();
-    assert.deepEqual(bridge.calls[3], { action: 'CMD_PREV', payload: {} });
+    assert.deepEqual(bridge.calls[4], { action: 'CMD_PREV', payload: {} });
+    assert.deepEqual(bridge.calls[5], { action: 'GET_STATE', payload: {} });
 
     // Volume Up clamps at 100
     page.onVolumeUpTap();
     await flushPromises();
-    assert.deepEqual(bridge.calls[4], { action: 'CMD_VOLUME', payload: { percent: 100 } });
+    assert.deepEqual(bridge.calls[6], { action: 'CMD_VOLUME', payload: { percent: 100 } });
     assert.equal(page.volume, 100);
 
     // Volume Down steps by 10 and clamps at 0
     page.volume = 5;
     page.onVolumeDownTap();
     await flushPromises();
-    assert.deepEqual(bridge.calls[5], { action: 'CMD_VOLUME', payload: { percent: 0 } });
+    assert.deepEqual(bridge.calls[7], { action: 'CMD_VOLUME', payload: { percent: 0 } });
     assert.equal(page.volume, 0);
 
     // Shuffle toggle
     page.onShuffleTap();
     await flushPromises();
-    assert.deepEqual(bridge.calls[6], { action: 'CMD_SHUFFLE', payload: { enabled: true } });
+    assert.deepEqual(bridge.calls[8], { action: 'CMD_SHUFFLE', payload: { enabled: true } });
     assert.equal(page.shuffle, true);
 
     // Repeat cycle: off -> context -> track -> off
     page.onRepeatTap();
     await flushPromises();
-    assert.deepEqual(bridge.calls[7], { action: 'CMD_REPEAT', payload: { mode: 'context' } });
+    assert.deepEqual(bridge.calls[9], { action: 'CMD_REPEAT', payload: { mode: 'context' } });
     assert.equal(page.repeat, 'context');
 
     page.onRepeatTap();
     await flushPromises();
-    assert.deepEqual(bridge.calls[8], { action: 'CMD_REPEAT', payload: { mode: 'track' } });
+    assert.deepEqual(bridge.calls[10], { action: 'CMD_REPEAT', payload: { mode: 'track' } });
     assert.equal(page.repeat, 'track');
 
     page.onRepeatTap();
     await flushPromises();
-    assert.deepEqual(bridge.calls[9], { action: 'CMD_REPEAT', payload: { mode: 'off' } });
+    assert.deepEqual(bridge.calls[11], { action: 'CMD_REPEAT', payload: { mode: 'off' } });
     assert.equal(page.repeat, 'off');
 
     page.onDestroy();
@@ -290,9 +294,14 @@ test('index: guards rapid button taps with inFlight flag', async () => {
     resolveFirst({ ok: true, data: {}, error: null });
     await flushPromises();
     assert.equal(page.inFlight, false);
+    assert.deepEqual(calls.map((c) => c.action), ['CMD_NEXT', 'GET_STATE']);
+    resolveFirst({ ok: true, data: {}, error: null });
+    await flushPromises();
 
     page.onPrevTap();
-    assert.equal(calls.length, 2);
+    assert.deepEqual(calls.map((c) => c.action), ['CMD_NEXT', 'GET_STATE', 'CMD_PREV']);
+    resolveFirst({ ok: true, data: {}, error: null });
+    await flushPromises();
     resolveFirst({ ok: true, data: {}, error: null });
     await flushPromises();
     page.onDestroy();
@@ -748,4 +757,149 @@ test('recent: onRetryTap reloads GET_RECENT cleanly', async () => {
     assert.equal(page.items.length, 1);
 
     page.onDestroy();
+});
+
+test('index & list screens: foreground taps and page navigation queue behind active background GET_STATE poll', async () => {
+    let receiver = null;
+    const sentRequests = [];
+    const nativeEngine = {
+        registerReceiver(opts) {
+            receiver = opts.onReceiveMessage;
+            if (opts.success) opts.success({ code: 0 });
+        },
+        send(opts) {
+            sentRequests.push(JSON.parse(opts.message));
+            if (opts.success) opts.success({ code: 207 });
+        },
+        unregisterReceiver() {
+            receiver = null;
+        }
+    };
+    const bridge = createP2pBridge({
+        timeoutMs: 500,
+        createP2pClient: () => createP2pClient({ nativeEngine }),
+        peerConfig: { packageName: 'com.spoticontroller.companion', fingerPrint: 'AA:BB' }
+    });
+
+    // 1) Start background poll on index, then tap Play/Pause while poll is still in flight
+    const indexVm = mountPage(indexPage, { p2pBridge: bridge, router: createFakeRouter(), pollIntervalMs: 60000 });
+    indexVm.isPlaying = false;
+    indexVm.onShow();
+    assert.equal(sentRequests.length, 1);
+    assert.equal(sentRequests[0].action, 'GET_STATE');
+
+    indexVm.onPlayPauseTap();
+    assert.equal(sentRequests.length, 1); // queued behind active GET_STATE
+
+    // Stale GET_STATE returns isPlaying=false, must not prevent CMD_PLAY_PAUSE from running & setting isPlaying=true
+    receiver({
+        data: JSON.stringify({
+            id: sentRequests[0].id,
+            ok: true,
+            data: { isPlaying: false, track: 'Old Track', artist: 'Old Artist', volume: 50, shuffle: false, repeat: 'off', uri: '' }
+        })
+    });
+    await flushPromises();
+    assert.equal(sentRequests.length, 2);
+    assert.equal(sentRequests[1].action, 'CMD_PLAY_PAUSE');
+
+    receiver({ data: JSON.stringify({ id: sentRequests[1].id, ok: true, data: {} }) });
+    await flushPromises();
+    assert.equal(indexVm.isPlaying, true);
+    assert.equal(indexVm.inFlight, false);
+
+    // 2) Navigate to recent while a background poll on index is in flight -> GET_RECENT queues & populates
+    indexVm.refreshState(true);
+    assert.equal(sentRequests.length, 3);
+    assert.equal(sentRequests[2].action, 'GET_STATE');
+    indexVm.onHide();
+
+    const recentVm = mountPage(recentPage, { p2pBridge: bridge, router: createFakeRouter() });
+    recentVm.onShow();
+    assert.equal(recentVm.loading, true);
+    assert.equal(sentRequests.length, 3); // queued behind GET_STATE
+
+    receiver({ data: JSON.stringify({ id: sentRequests[2].id, ok: true, data: { isPlaying: true, track: 'X', artist: 'Y', volume: 50, shuffle: false, repeat: 'off', uri: '' } }) });
+    await flushPromises();
+    assert.equal(sentRequests.length, 4);
+    assert.equal(sentRequests[3].action, 'GET_RECENT');
+
+    receiver({
+        data: JSON.stringify({
+            id: sentRequests[3].id,
+            ok: true,
+            data: { items: [{ id: 't1', name: 'Song', artist: 'Band', uri: 'spotify:track:t1' }] }
+        })
+    });
+    await flushPromises();
+    assert.equal(recentVm.loading, false);
+    assert.equal(recentVm.hasError, false);
+    assert.equal(recentVm.items.length, 1);
+
+    indexVm.onDestroy();
+    recentVm.onDestroy();
+    bridge.destroy();
+});
+
+test('recent, albums, and albumTracks never settle into a blank dead state if BUSY occurs', async () => {
+    const busyBridge = createFakeBridge(() => ({ ok: false, data: null, error: 'BUSY' }));
+
+    const recentVm = mountPage(recentPage, { p2pBridge: busyBridge, router: createFakeRouter() });
+    recentVm.onShow();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(recentVm.loading, false);
+    assert.equal(recentVm.hasError, true);
+    assert.equal(busyBridge.calls.filter((c) => c.action === 'GET_RECENT').length, 2);
+    recentVm.onDestroy();
+
+    const albumsVm = mountPage(albumsPage, { p2pBridge: busyBridge, router: createFakeRouter() });
+    albumsVm.onShow();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(albumsVm.loading, false);
+    assert.equal(albumsVm.hasError, true);
+    assert.equal(busyBridge.calls.filter((c) => c.action === 'GET_ALBUMS').length, 2);
+    albumsVm.onDestroy();
+
+    const tracksVm = mountPage(
+        albumTracksPage,
+        { p2pBridge: busyBridge, router: createFakeRouter() },
+        { albumId: 'a1', albumUri: 'spotify:album:a1', albumName: 'Album', albumsOffset: 0, offset: 0 }
+    );
+    tracksVm.onShow();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(tracksVm.loading, false);
+    assert.equal(tracksVm.hasError, true);
+    assert.equal(busyBridge.calls.filter((c) => c.action === 'GET_ALBUM_TRACKS').length, 2);
+    tracksVm.onDestroy();
+});
+
+test('recent assigns unique rowKey for duplicate track IDs and templates obey layout constraints', async () => {
+    const bridge = createFakeBridge(() => ({
+        ok: true,
+        data: {
+            items: [
+                { id: 'dup1', name: 'Repeat Song', artist: 'Artist', uri: 'spotify:track:dup1' },
+                { id: 'dup1', name: 'Repeat Song', artist: 'Artist', uri: 'spotify:track:dup1' }
+            ]
+        },
+        error: null
+    }));
+    const page = mountPage(recentPage, { p2pBridge: bridge, router: createFakeRouter() });
+    page.onShow();
+    await flushPromises();
+    assert.equal(page.items.length, 2);
+    assert.notEqual(page.items[0].rowKey, page.items[1].rowKey);
+    assert.equal(page.items[0].rowKey, '0_dup1');
+    assert.equal(page.items[1].rowKey, '1_dup1');
+    page.onDestroy();
+
+    const recentHml = fs.readFileSync(path.join(mainAbilityDir, 'pages/recent/recent.hml'), 'utf8');
+    assert.equal(recentHml.includes('tid="id"'), false);
+    assert.equal(recentHml.includes('tid="rowKey"'), true);
+
+    const albumsHml = fs.readFileSync(path.join(mainAbilityDir, 'pages/albums/albums.hml'), 'utf8');
+    assert.equal(albumsHml.includes('class="pager-row" if="{{ !loading && !hasError }}"'), true);
+
+    const albumTracksHml = fs.readFileSync(path.join(mainAbilityDir, 'pages/albumTracks/albumTracks.hml'), 'utf8');
+    assert.equal(albumTracksHml.includes('class="pager-row" if="{{ !loading && !hasError }}"'), true);
 });

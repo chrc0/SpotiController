@@ -8,6 +8,7 @@ worktrees/
 
 # Android / Gradle
 .gradle/
+.kotlin/
 **/build/
 local.properties
 .idea/
