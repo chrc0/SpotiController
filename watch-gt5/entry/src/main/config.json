@@ -31,7 +31,10 @@
     "js": [
       {
         "pages": [
-          "pages/index/index"
+          "pages/index/index",
+          "pages/recent/recent",
+          "pages/albums/albums",
+          "pages/albumTracks/albumTracks"
         ],
         "name": ".MainAbility"
       }
