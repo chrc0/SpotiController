@@ -1,6 +1,34 @@
 <div class="container">
-    <text class="title">{{ $t('strings.appTitle') }}</text>
-    <text class="status">{{ status }}</text>
-    <text class="reply">{{ lastReply }}</text>
-    <input class="ping-btn" type="button" value="{{ $t('strings.pingButton') }}" onclick="onPingTap" />
+    <text class="brand">SPOTIFY</text>
+
+    <div class="error-box" if="{{ hasError }}">
+        <text class="error-text">{{ errorBanner }}</text>
+        <text class="error-hint" if="{{ errorHint !== '' }}">{{ errorHint }}</text>
+    </div>
+
+    <div class="track-box" if="{{ !hasError }}">
+        <text class="track-title">{{ track }}</text>
+        <text class="track-artist">{{ artist }}</text>
+    </div>
+
+    <div class="transport-row">
+        <input class="transport-btn" type="button" value="<<" onclick="onPrevTap" />
+        <input class="play-btn" type="button" value="{{ playLabel }}" onclick="onPlayPauseTap" />
+        <input class="transport-btn" type="button" value=">>" onclick="onNextTap" />
+    </div>
+
+    <div class="controls-row">
+        <input class="small-btn" type="button" value="-" onclick="onVolumeDownTap" />
+        <text class="vol-label">{{ volumeText }}</text>
+        <input class="small-btn" type="button" value="+" onclick="onVolumeUpTap" />
+        <input class="toggle-btn-active" type="button" value="SHF" onclick="onShuffleTap" if="{{ shuffle }}" />
+        <input class="toggle-btn" type="button" value="SHF" onclick="onShuffleTap" else />
+        <input class="repeat-btn-active" type="button" value="{{ repeatLabel }}" onclick="onRepeatTap" if="{{ repeat !== 'off' }}" />
+        <input class="repeat-btn" type="button" value="{{ repeatLabel }}" onclick="onRepeatTap" else />
+    </div>
+
+    <div class="nav-row">
+        <input class="nav-btn" type="button" value="Recentes" onclick="onRecentTap" />
+        <input class="nav-btn-right" type="button" value="Álbuns" onclick="onAlbumsTap" />
+    </div>
 </div>
