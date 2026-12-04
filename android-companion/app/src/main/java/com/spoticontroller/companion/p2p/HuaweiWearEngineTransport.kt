@@ -1,7 +1,11 @@
 package com.spoticontroller.companion.p2p
 
 import android.content.Context
+import android.util.Log
 import com.huawei.wearengine.HiWear
+import com.huawei.wearengine.auth.AuthCallback
+import com.huawei.wearengine.auth.AuthClient
+import com.huawei.wearengine.auth.Permission
 import com.huawei.wearengine.common.WearEngineErrorCode
 import com.huawei.wearengine.device.Device
 import com.huawei.wearengine.device.DeviceClient
@@ -9,98 +13,128 @@ import com.huawei.wearengine.p2p.Message
 import com.huawei.wearengine.p2p.P2pClient
 import com.huawei.wearengine.p2p.Receiver
 import com.huawei.wearengine.p2p.SendCallback
+import com.spoticontroller.companion.BuildConfig
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * [P2pTransport] backed by Huawei Wear Engine (`com.huawei.hms:wearengine`).
+ * Lightweight descriptor of a bonded Huawei wearable device.
  */
-class HuaweiWearEngineTransport(
-    context: Context,
-    private val peerPkgName: String = DEFAULT_WATCH_PKG,
-    private val peerFingerPrint: String = ""
-) : P2pTransport {
+data class WearDevice(
+    val id: String,
+    val name: String,
+    val isConnected: Boolean,
+    val nativeHandle: Any
+)
 
-    private val appContext: Context = context.applicationContext
-    private val deviceClient: DeviceClient by lazy { HiWear.getDeviceClient(appContext) }
-    private val p2pClient: P2pClient by lazy {
-        HiWear.getP2pClient(appContext).apply {
-            setPeerPkgName(peerPkgName)
-            if (peerFingerPrint.isNotEmpty()) {
-                setPeerFingerPrint(peerFingerPrint)
-            }
-        }
-    }
-
-    private var activeReceiver: Receiver? = null
-    private var activeDevice: Device? = null
-
-    override fun startListening(
-        onMessage: (deviceId: String, payload: String) -> Unit,
+/**
+ * Thin SDK boundary over Huawei Wear Engine clients so [HuaweiWearEngineTransport]
+ * lifecycle, permission checks, and device selection can be unit-tested on the JVM.
+ */
+interface WearEngineGateway {
+    fun configurePeer(pkgName: String, fingerPrint: String)
+    fun checkDeviceManagerPermission(onResult: (Result<Boolean>) -> Unit)
+    fun requestDeviceManagerPermission(onDecision: (Result<Boolean>) -> Unit)
+    fun fetchBondedDevices(onResult: (Result<List<WearDevice>>) -> Unit)
+    fun registerReceiver(
+        device: WearDevice,
+        onReceive: (String) -> Unit,
         onError: (Throwable) -> Unit
-    ) {
-        stopListening()
-        deviceClient.bondedDevices
-            .addOnSuccessListener { devices ->
-                val targetDevice = devices.firstOrNull { it.isConnected } ?: devices.firstOrNull()
-                if (targetDevice == null) {
-                    onError(IllegalStateException("No bonded Huawei wearable device found"))
-                    return@addOnSuccessListener
-                }
-                activeDevice = targetDevice
-                val receiver = Receiver { message ->
-                    val data = message.data ?: ByteArray(0)
-                    val payload = String(data, StandardCharsets.UTF_8)
-                    val deviceId = targetDevice.uuid ?: targetDevice.name ?: DEFAULT_DEVICE_ID
-                    onMessage(deviceId, payload)
-                }
-                activeReceiver = receiver
-                p2pClient.registerReceiver(targetDevice, receiver)
-                    .addOnFailureListener { err -> onError(err) }
-            }
-            .addOnFailureListener { err -> onError(err) }
-    }
+    ): Any
 
-    override fun stopListening() {
-        val receiver = activeReceiver ?: return
-        activeReceiver = null
-        p2pClient.unregisterReceiver(receiver)
-    }
+    fun unregisterReceiver(token: Any)
+    fun sendMessage(device: WearDevice, payload: String, onResult: (Result<Unit>) -> Unit)
+}
 
-    override fun sendMessage(
-        deviceId: String,
-        payload: String,
-        onResult: (Result<Unit>) -> Unit
-    ) {
-        val cached = activeDevice
-        if (cached != null && (cached.uuid == deviceId || cached.name == deviceId)) {
-            sendToDevice(cached, payload, onResult)
-            return
+/**
+ * Production [WearEngineGateway] backed by `com.huawei.hms:wearengine`.
+ */
+class HuaweiWearEngineGateway(context: Context) : WearEngineGateway {
+    private val appContext: Context = context.applicationContext
+    private val authClient: AuthClient by lazy { HiWear.getAuthClient(appContext) }
+    private val deviceClient: DeviceClient by lazy { HiWear.getDeviceClient(appContext) }
+    private val p2pClient: P2pClient by lazy { HiWear.getP2pClient(appContext) }
+
+    override fun configurePeer(pkgName: String, fingerPrint: String) {
+        p2pClient.setPeerPkgName(pkgName)
+        if (fingerPrint.isNotBlank()) {
+            p2pClient.setPeerFingerPrint(fingerPrint)
         }
+    }
+
+    override fun checkDeviceManagerPermission(onResult: (Result<Boolean>) -> Unit) {
+        authClient.checkPermission(Permission.DEVICE_MANAGER)
+            .addOnSuccessListener { granted -> onResult(Result.success(granted == true)) }
+            .addOnFailureListener { err -> onResult(Result.failure(err)) }
+    }
+
+    override fun requestDeviceManagerPermission(onDecision: (Result<Boolean>) -> Unit) {
+        authClient.requestPermission(
+            object : AuthCallback {
+                override fun onOk(permissions: Array<Permission>?) {
+                    val granted = permissions?.any { it.name == Permission.DEVICE_MANAGER.name } == true
+                    onDecision(Result.success(granted))
+                }
+
+                override fun onCancel() {
+                    onDecision(Result.success(false))
+                }
+            },
+            Permission.DEVICE_MANAGER
+        ).addOnFailureListener { err ->
+            onDecision(Result.failure(err))
+        }
+    }
+
+    override fun fetchBondedDevices(onResult: (Result<List<WearDevice>>) -> Unit) {
         deviceClient.bondedDevices
             .addOnSuccessListener { devices ->
-                val target = devices.firstOrNull { it.uuid == deviceId || it.name == deviceId }
-                    ?: devices.firstOrNull { it.isConnected }
-                    ?: devices.firstOrNull()
-                if (target == null) {
-                    onResult(Result.failure(IllegalStateException("Target device $deviceId not bonded")))
-                    return@addOnSuccessListener
+                val mapped = devices.map { device ->
+                    val id = device.uuid ?: device.name ?: HuaweiWearEngineTransport.DEFAULT_DEVICE_ID
+                    val name = device.name ?: id
+                    WearDevice(
+                        id = id,
+                        name = name,
+                        isConnected = device.isConnected,
+                        nativeHandle = device
+                    )
                 }
-                activeDevice = target
-                sendToDevice(target, payload, onResult)
+                onResult(Result.success(mapped))
             }
             .addOnFailureListener { err -> onResult(Result.failure(err)) }
     }
 
-    private fun sendToDevice(
-        device: Device,
+    override fun registerReceiver(
+        device: WearDevice,
+        onReceive: (String) -> Unit,
+        onError: (Throwable) -> Unit
+    ): Any {
+        val nativeDevice = device.nativeHandle as Device
+        val receiver = Receiver { message ->
+            val data = message.data ?: ByteArray(0)
+            onReceive(String(data, StandardCharsets.UTF_8))
+        }
+        p2pClient.registerReceiver(nativeDevice, receiver)
+            .addOnFailureListener { err -> onError(err) }
+        return receiver
+    }
+
+    override fun unregisterReceiver(token: Any) {
+        val receiver = token as? Receiver ?: return
+        p2pClient.unregisterReceiver(receiver)
+    }
+
+    override fun sendMessage(
+        device: WearDevice,
         payload: String,
         onResult: (Result<Unit>) -> Unit
     ) {
+        val nativeDevice = device.nativeHandle as Device
         val message = Message.Builder()
             .setPayload(payload.toByteArray(StandardCharsets.UTF_8))
             .build()
         p2pClient.send(
-            device,
+            nativeDevice,
             message,
             object : SendCallback {
                 override fun onSendResult(resultCode: Int) {
@@ -121,9 +155,176 @@ class HuaweiWearEngineTransport(
             onResult(Result.failure(err))
         }
     }
+}
+
+/**
+ * [P2pTransport] backed by Huawei Wear Engine (`com.huawei.hms:wearengine`).
+ */
+class HuaweiWearEngineTransport(
+    private val gateway: WearEngineGateway,
+    private val peerConfig: PeerConfig = PeerConfig(),
+    private val isDebugBuild: Boolean = BuildConfig.DEBUG,
+    private val warnLogger: (String) -> Unit = { msg -> Log.w(TAG, msg) }
+) : P2pTransport {
+
+    constructor(
+        context: Context,
+        peerConfig: PeerConfig = PeerConfig()
+    ) : this(
+        gateway = HuaweiWearEngineGateway(context),
+        peerConfig = peerConfig
+    )
+
+    private val sessionCounter = AtomicLong(0L)
+
+    @Volatile
+    private var activeSessionId: Long = 0L
+
+    @Volatile
+    private var activeReceiverToken: Any? = null
+
+    @Volatile
+    private var activeDevice: WearDevice? = null
+
+    @Synchronized
+    private fun beginListeningSession(): Long {
+        stopListening()
+        val sessionId = sessionCounter.incrementAndGet()
+        activeSessionId = sessionId
+        return sessionId
+    }
+
+    override fun startListening(
+        onMessage: (deviceId: String, payload: String) -> Unit,
+        onError: (Throwable) -> Unit
+    ) {
+        val sessionId = beginListeningSession()
+
+        gateway.configurePeer(peerConfig.packageName, peerConfig.fingerPrint)
+        if (isDebugBuild && !peerConfig.isFingerPrintConfigured) {
+            warnLogger(
+                "WATCH_APP_FINGERPRINT is blank; Wear Engine P2P requires the watch app SHA-256 fingerprint on hardware."
+            )
+        }
+
+        ensureDeviceManagerPermission(sessionId, onError) {
+            if (activeSessionId != sessionId) return@ensureDeviceManagerPermission
+            gateway.fetchBondedDevices { result ->
+                if (activeSessionId != sessionId) return@fetchBondedDevices
+                result.fold(
+                    onSuccess = { devices ->
+                        val targetDevice = devices.firstOrNull { it.isConnected }
+                        if (targetDevice == null) {
+                            onError(IllegalStateException("No connected Huawei wearable device found"))
+                            return@fold
+                        }
+                        if (activeSessionId != sessionId) return@fold
+                        activeDevice = targetDevice
+                        val token = gateway.registerReceiver(
+                            device = targetDevice,
+                            onReceive = { payload ->
+                                if (activeSessionId == sessionId) {
+                                    onMessage(targetDevice.id, payload)
+                                }
+                            },
+                            onError = { err ->
+                                if (activeSessionId == sessionId) {
+                                    onError(err)
+                                }
+                            }
+                        )
+                        if (activeSessionId == sessionId) {
+                            activeReceiverToken = token
+                        } else {
+                            gateway.unregisterReceiver(token)
+                        }
+                    },
+                    onFailure = { err ->
+                        if (activeSessionId == sessionId) {
+                            onError(err)
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    private fun ensureDeviceManagerPermission(
+        sessionId: Long,
+        onError: (Throwable) -> Unit,
+        onGranted: () -> Unit
+    ) {
+        gateway.checkDeviceManagerPermission { checkResult ->
+            if (activeSessionId != sessionId) return@checkDeviceManagerPermission
+            checkResult.fold(
+                onSuccess = { alreadyGranted ->
+                    if (alreadyGranted) {
+                        onGranted()
+                    } else {
+                        gateway.requestDeviceManagerPermission { decisionResult ->
+                            if (activeSessionId != sessionId) return@requestDeviceManagerPermission
+                            decisionResult.fold(
+                                onSuccess = { granted ->
+                                    if (granted) {
+                                        onGranted()
+                                    } else {
+                                        onError(
+                                            SecurityException(
+                                                "Wear Engine Permission.DEVICE_MANAGER denied by user"
+                                            )
+                                        )
+                                    }
+                                },
+                                onFailure = { err -> onError(err) }
+                            )
+                        }
+                    }
+                },
+                onFailure = { err -> onError(err) }
+            )
+        }
+    }
+
+    @Synchronized
+    override fun stopListening() {
+        sessionCounter.incrementAndGet()
+        activeSessionId = 0L
+        activeDevice = null
+        val token = activeReceiverToken ?: return
+        activeReceiverToken = null
+        gateway.unregisterReceiver(token)
+    }
+
+    override fun sendMessage(
+        deviceId: String,
+        payload: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        val cached = activeDevice
+        if (cached != null && cached.isConnected && (cached.id == deviceId || cached.name == deviceId)) {
+            gateway.sendMessage(cached, payload, onResult)
+            return
+        }
+        gateway.fetchBondedDevices { result ->
+            result.fold(
+                onSuccess = { devices ->
+                    val target = devices.firstOrNull {
+                        it.isConnected && (it.id == deviceId || it.name == deviceId)
+                    } ?: devices.firstOrNull { it.isConnected }
+                    if (target == null) {
+                        onResult(Result.failure(IllegalStateException("Target device $deviceId not connected")))
+                        return@fold
+                    }
+                    activeDevice = target
+                    gateway.sendMessage(target, payload, onResult)
+                },
+                onFailure = { err -> onResult(Result.failure(err)) }
+            )
+        }
+    }
 
     companion object {
-        const val DEFAULT_WATCH_PKG = "com.spoticontroller.watch"
+        private const val TAG = "HuaweiWearEngine"
         const val DEFAULT_DEVICE_ID = "watch-gt5"
     }
 }

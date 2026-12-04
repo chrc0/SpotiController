@@ -5,6 +5,7 @@ import android.view.Gravity
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.spoticontroller.companion.p2p.HuaweiWearEngineTransport
+import com.spoticontroller.companion.p2p.PeerConfig
 import com.spoticontroller.companion.p2p.PingResponder
 
 class MainActivity : AppCompatActivity() {
@@ -25,12 +26,21 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        val transport = HuaweiWearEngineTransport(this)
+        val peerConfig = PeerConfig()
+        val transport = HuaweiWearEngineTransport(this, peerConfig)
         val responder = PingResponder(transport)
         pingResponder = responder
+        if (BuildConfig.DEBUG && !peerConfig.isFingerPrintConfigured) {
+            statusView.text = "SpotiController Companion\nWarning: WATCH_APP_FINGERPRINT is blank"
+        }
         runCatching {
             responder.start(
                 onPingReceived = { deviceId ->
+                    runOnUiThread {
+                        statusView.text = "PING received from $deviceId; sending PONG..."
+                    }
+                },
+                onPongSent = { deviceId ->
                     runOnUiThread {
                         statusView.text = "PING received from $deviceId -> PONG sent"
                     }

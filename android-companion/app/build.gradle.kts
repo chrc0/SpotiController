@@ -1,7 +1,66 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.TaskAction
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.serialization")
+}
+
+abstract class GenerateKotlinBuildConfigTask : DefaultTask() {
+    @get:Input
+    abstract val debugBuild: Property<Boolean>
+
+    @get:Input
+    abstract val watchAppPackage: Property<String>
+
+    @get:Input
+    abstract val watchAppFingerprint: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val targetDir = outputDir.get().asFile.resolve("com/spoticontroller/companion")
+        targetDir.mkdirs()
+        fun escapeKotlin(value: String): String =
+            value.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$")
+
+        targetDir.resolve("BuildConfig.kt").writeText(
+            """
+            package com.spoticontroller.companion
+
+            object BuildConfig {
+                const val DEBUG: Boolean = ${debugBuild.get()}
+                const val WATCH_APP_PACKAGE: String = "${escapeKotlin(watchAppPackage.get())}"
+                const val WATCH_APP_FINGERPRINT: String = "${escapeKotlin(watchAppFingerprint.get())}"
+            }
+            """.trimIndent() + "\n"
+        )
+    }
+}
+
+val watchAppPackageProp = providers.gradleProperty("WATCH_APP_PACKAGE").orElse("com.spoticontroller.watch")
+val watchAppFingerprintProp = providers.gradleProperty("WATCH_APP_FINGERPRINT").orElse("")
+
+val generateDebugBuildConfigKt = tasks.register<GenerateKotlinBuildConfigTask>("generateDebugKotlinBuildConfig") {
+    debugBuild.set(true)
+    watchAppPackage.set(watchAppPackageProp)
+    watchAppFingerprint.set(watchAppFingerprintProp)
+    outputDir.set(layout.buildDirectory.dir("generated/source/kotlinBuildConfig/debug"))
+}
+
+val generateReleaseBuildConfigKt = tasks.register<GenerateKotlinBuildConfigTask>("generateReleaseKotlinBuildConfig") {
+    debugBuild.set(false)
+    watchAppPackage.set(watchAppPackageProp)
+    watchAppFingerprint.set(watchAppFingerprintProp)
+    outputDir.set(layout.buildDirectory.dir("generated/source/kotlinBuildConfig/release"))
 }
 
 android {
@@ -24,6 +83,15 @@ android {
         }
     }
 
+    sourceSets {
+        getByName("debug") {
+            kotlin.srcDir(generateDebugBuildConfigKt.flatMap { it.outputDir })
+        }
+        getByName("release") {
+            kotlin.srcDir(generateReleaseBuildConfigKt.flatMap { it.outputDir })
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -39,6 +107,14 @@ android {
                 events("passed", "skipped", "failed")
             }
         }
+    }
+}
+
+tasks.withType<KotlinCompile>().configureEach {
+    if (name.contains("Debug")) {
+        dependsOn(generateDebugBuildConfigKt)
+    } else if (name.contains("Release")) {
+        dependsOn(generateReleaseBuildConfigKt)
     }
 }
 

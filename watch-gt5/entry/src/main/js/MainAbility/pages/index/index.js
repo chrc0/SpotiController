@@ -1,7 +1,5 @@
-import { P2pClient, Message, Builder } from '../../common/wearengine.js';
-
-const COMPANION_PKG = 'com.spoticontroller.companion';
-const COMPANION_FINGERPRINT = '';
+import { Message, Builder, createP2pClient } from '../../common/wearengine.js';
+import { PEER_CONFIG } from '../../common/peerConfig.js';
 
 export default {
     data: {
@@ -10,23 +8,39 @@ export default {
         isPinging: false
     },
 
-    onInit(deps = {}) {
-        this._p2pClient = deps.p2pClient || new P2pClient();
-        this._p2pClient.setPeerPkgName(COMPANION_PKG);
-        if (COMPANION_FINGERPRINT) {
-            this._p2pClient.setPeerFingerPrint(COMPANION_FINGERPRINT);
+    onInit(deps) {
+        const options = deps || {};
+        const config = options.peerConfig || PEER_CONFIG;
+        const warnFn = typeof options.warn === 'function' ? options.warn : function (msg) { console.warn(msg); };
+
+        if (typeof options.createP2pClient === 'function') {
+            this._p2pClient = options.createP2pClient();
+        } else if (options.p2pClient) {
+            this._p2pClient = options.p2pClient;
+        } else {
+            this._p2pClient = createP2pClient();
         }
 
+        this._p2pClient.setPeerPkgName(config.packageName);
+        this._p2pClient.setPeerFingerPrint(config.fingerPrint || '');
+        if (!config.fingerPrint) {
+            warnFn('SpotiController: companion SHA-256 fingerprint is blank in common/peerConfig.js');
+        }
+
+        const self = this;
         this._p2pClient.registerReceiver({
-            onReceiveMessage: (msg) => {
-                const payload = msg && typeof msg.data === 'string' ? msg.data : String((msg && msg.data) || '');
-                this.lastReply = payload;
-                this.status = payload === 'PONG' ? 'Connected' : 'Received';
-                this.isPinging = false;
+            onReceiveMessage: function (msg) {
+                const payload = msg && typeof msg.data === 'string'
+                    ? msg.data
+                    : String((msg && msg.data) || '');
+                self.lastReply = payload;
+                self.status = payload === 'PONG' ? 'Connected' : 'Received';
+                self.isPinging = false;
             },
-            onFailure: (err) => {
-                this.status = 'Listener err: ' + (err && err.code !== undefined ? err.code : 'unknown');
-                this.isPinging = false;
+            onFailure: function (err) {
+                const code = err && err.code !== undefined ? err.code : 'unknown';
+                self.status = 'Listener err: ' + code;
+                self.isPinging = false;
             }
         });
     },
@@ -41,8 +55,9 @@ export default {
         if (!this._p2pClient) {
             return;
         }
-        this.isPinging = true;
-        this.status = 'Sending PING...';
+        const self = this;
+        self.isPinging = true;
+        self.status = 'Sending PING...';
 
         const builder = new Builder();
         builder.setDescription('PING');
@@ -50,14 +65,15 @@ export default {
         message.builder = builder;
 
         this._p2pClient.send(message, {
-            onSuccess: () => {
-                if (this.lastReply !== 'PONG') {
-                    this.status = 'PING sent';
+            onSuccess: function () {
+                if (self.lastReply !== 'PONG') {
+                    self.status = 'PING sent';
                 }
             },
-            onFailure: (err) => {
-                this.isPinging = false;
-                this.status = 'Send failed: ' + (err && err.code !== undefined ? err.code : 'unknown');
+            onFailure: function (err) {
+                const code = err && err.code !== undefined ? err.code : 'unknown';
+                self.isPinging = false;
+                self.status = 'Send failed: ' + code;
             }
         });
     }

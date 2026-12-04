@@ -27,13 +27,19 @@ class PingResponder(
 ) {
     fun start(
         onPingReceived: ((deviceId: String) -> Unit)? = null,
+        onPongSent: ((deviceId: String) -> Unit)? = null,
         onError: (Throwable) -> Unit = {}
     ) {
         transport.startListening(
             onMessage = { deviceId, payload ->
                 if (payload.trim() == PING_PAYLOAD) {
                     onPingReceived?.invoke(deviceId)
-                    transport.sendMessage(deviceId, PONG_PAYLOAD)
+                    transport.sendMessage(deviceId, PONG_PAYLOAD) { result ->
+                        result.fold(
+                            onSuccess = { onPongSent?.invoke(deviceId) },
+                            onFailure = { err -> onError(err) }
+                        )
+                    }
                 }
             },
             onError = onError

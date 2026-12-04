@@ -1,32 +1,44 @@
-const WEAR_ENGINE_BUNDLE = 'com.huawei.watch.wearable.wearengine';
-const WEAR_ENGINE_ABILITY = 'com.huawei.watch.wearable.wearengine.WearEngineService';
+// JerryScript-safe Lite Wearable Wear Engine wrapper.
+// Replace with Huawei's signed wearengine.js + wearengine.js.sha256 once AppGallery Connect signing is active.
 
 export const WearEngineCode = {
-    MSG_PING: 1001,
-    MSG_SEND: 1002,
-    MSG_REGISTER_RECEIVER: 1003,
-    MSG_UNREGISTER_RECEIVER: 1004,
     COMM_SUCCESS: 207,
     ERROR_CODE_GENERIC: -1
 };
 
+function resolveNativeWearEngine() {
+    if (typeof requireNative === 'function') {
+        try {
+            return requireNative('@system.wearengine');
+        } catch (_err) {
+            return null;
+        }
+    }
+    return null;
+}
+
 export class Builder {
     constructor() {
-        this.messageInfo = '';
+        this.description = '';
+        this.payload = null;
     }
 
     setDescription(description) {
-        this.messageInfo = description == null ? '' : String(description);
+        this.description = description === undefined || description === null ? '' : String(description);
         return this;
+    }
+
+    getDescription() {
+        return this.description;
     }
 
     setPayload(data) {
-        this.messageInfo = data == null ? '' : String(data);
+        this.payload = data === undefined ? null : data;
         return this;
     }
 
-    getData() {
-        return this.messageInfo;
+    getPayload() {
+        return this.payload;
     }
 }
 
@@ -35,37 +47,39 @@ export class Message {
         this.builder = null;
     }
 
-    getData() {
-        return this.builder ? this.builder.getData() : '';
+    getDescription() {
+        return this.builder ? this.builder.getDescription() : '';
     }
-}
 
-function parseAbilityResult(raw) {
-    if (typeof raw === 'string') {
-        try {
-            return JSON.parse(raw);
-        } catch (_err) {
-            return { code: WearEngineCode.ERROR_CODE_GENERIC, data: raw };
-        }
+    getPayload() {
+        return this.builder ? this.builder.getPayload() : null;
     }
-    return raw || { code: WearEngineCode.ERROR_CODE_GENERIC, data: '' };
+
+    getData() {
+        if (!this.builder) {
+            return '';
+        }
+        const payload = this.builder.getPayload();
+        if (payload !== null && payload !== undefined) {
+            return payload;
+        }
+        return this.builder.getDescription();
+    }
 }
 
 export class P2pClient {
-    constructor(options = {}) {
+    constructor(options) {
+        const opts = options || {};
         this.peerPkgName = '';
         this.peerFingerPrint = '';
-        this._featureAbility = options.featureAbility || null;
+        this._nativeEngine = opts.nativeEngine || null;
     }
 
-    _getFeatureAbility() {
-        if (this._featureAbility) {
-            return this._featureAbility;
+    _getNativeEngine() {
+        if (this._nativeEngine) {
+            return this._nativeEngine;
         }
-        if (typeof globalThis !== 'undefined' && globalThis.FeatureAbility) {
-            return globalThis.FeatureAbility;
-        }
-        return null;
+        return resolveNativeWearEngine();
     }
 
     setPeerPkgName(pkgName) {
@@ -78,114 +92,125 @@ export class P2pClient {
         return this;
     }
 
-    ping(callbacks = {}) {
-        const fa = this._getFeatureAbility();
-        if (!fa || typeof fa.callAbility !== 'function') {
-            callbacks.onFailure && callbacks.onFailure({ code: WearEngineCode.ERROR_CODE_GENERIC, data: 'FeatureAbility unavailable' });
-            return Promise.resolve();
-        }
-        return Promise.resolve(
-            fa.callAbility({
-                bundleName: WEAR_ENGINE_BUNDLE,
-                abilityName: WEAR_ENGINE_ABILITY,
-                messageCode: WearEngineCode.MSG_PING,
-                abilityType: 1,
-                syncOption: 0,
-                data: {
-                    bundleName: this.peerPkgName,
-                    fingerPrint: this.peerFingerPrint
-                }
-            })
-        ).then((raw) => {
-            const res = parseAbilityResult(raw);
-            if (res.code === 200 || res.code === 207 || res.code === 0) {
-                callbacks.onSuccess && callbacks.onSuccess(res);
-                callbacks.onPingResult && callbacks.onPingResult(res);
-            } else {
-                callbacks.onFailure && callbacks.onFailure(res);
+    ping(callbacks) {
+        const cb = callbacks || {};
+        const engine = this._getNativeEngine();
+        if (!engine || typeof engine.ping !== 'function') {
+            if (cb.onFailure) {
+                cb.onFailure({ code: WearEngineCode.ERROR_CODE_GENERIC, data: '@system.wearengine unavailable' });
             }
-        }).catch((err) => {
-            callbacks.onFailure && callbacks.onFailure({ code: WearEngineCode.ERROR_CODE_GENERIC, data: String(err) });
-        });
-    }
-
-    send(message, callbacks = {}) {
-        const fa = this._getFeatureAbility();
-        if (!fa || typeof fa.callAbility !== 'function') {
-            callbacks.onFailure && callbacks.onFailure({ code: WearEngineCode.ERROR_CODE_GENERIC, data: 'FeatureAbility unavailable' });
-            return Promise.resolve();
-        }
-        const payload = message && typeof message.getData === 'function' ? message.getData() : String(message || '');
-        return Promise.resolve(
-            fa.callAbility({
-                bundleName: WEAR_ENGINE_BUNDLE,
-                abilityName: WEAR_ENGINE_ABILITY,
-                messageCode: WearEngineCode.MSG_SEND,
-                abilityType: 1,
-                syncOption: 0,
-                data: {
-                    bundleName: this.peerPkgName,
-                    fingerPrint: this.peerFingerPrint,
-                    message: payload
-                }
-            })
-        ).then((raw) => {
-            const res = parseAbilityResult(raw);
-            if (res.code === WearEngineCode.COMM_SUCCESS || res.code === 200 || res.code === 0) {
-                callbacks.onSuccess && callbacks.onSuccess(res);
-                callbacks.onSendResult && callbacks.onSendResult({ count: 1, code: res.code });
-                callbacks.onSendProgress && callbacks.onSendProgress(100);
-            } else {
-                callbacks.onFailure && callbacks.onFailure(res);
-            }
-        }).catch((err) => {
-            callbacks.onFailure && callbacks.onFailure({ code: WearEngineCode.ERROR_CODE_GENERIC, data: String(err) });
-        });
-    }
-
-    registerReceiver(callbacks = {}) {
-        const fa = this._getFeatureAbility();
-        if (!fa || typeof fa.subscribeAbilityEvent !== 'function') {
-            callbacks.onFailure && callbacks.onFailure({ code: WearEngineCode.ERROR_CODE_GENERIC, data: 'FeatureAbility unavailable' });
             return;
         }
-        fa.subscribeAbilityEvent(
-            {
-                bundleName: WEAR_ENGINE_BUNDLE,
-                abilityName: WEAR_ENGINE_ABILITY,
-                messageCode: WearEngineCode.MSG_REGISTER_RECEIVER,
-                abilityType: 1,
-                syncOption: 0,
-                data: {
-                    bundleName: this.peerPkgName,
-                    fingerPrint: this.peerFingerPrint
+        engine.ping({
+            bundleName: this.peerPkgName,
+            fingerPrint: this.peerFingerPrint,
+            success: function (res) {
+                if (cb.onSuccess) {
+                    cb.onSuccess(res);
+                }
+                if (cb.onPingResult) {
+                    cb.onPingResult(res);
                 }
             },
-            (raw) => {
-                const parsed = parseAbilityResult(raw);
-                const msg = parsed && parsed.data ? parsed.data : parsed;
-                callbacks.onReceiveMessage && callbacks.onReceiveMessage(msg);
-            }
-        );
-        callbacks.onSuccess && callbacks.onSuccess();
-    }
-
-    unregisterReceiver(callbacks = {}) {
-        const fa = this._getFeatureAbility();
-        if (!fa || typeof fa.unsubscribeAbilityEvent !== 'function') {
-            return;
-        }
-        fa.unsubscribeAbilityEvent({
-            bundleName: WEAR_ENGINE_BUNDLE,
-            abilityName: WEAR_ENGINE_ABILITY,
-            messageCode: WearEngineCode.MSG_UNREGISTER_RECEIVER,
-            abilityType: 1,
-            syncOption: 0,
-            data: {
-                bundleName: this.peerPkgName,
-                fingerPrint: this.peerFingerPrint
+            fail: function (err) {
+                if (cb.onFailure) {
+                    cb.onFailure(err || { code: WearEngineCode.ERROR_CODE_GENERIC, data: 'ping failed' });
+                }
             }
         });
-        callbacks.onSuccess && callbacks.onSuccess();
     }
+
+    send(message, callbacks) {
+        const cb = callbacks || {};
+        const engine = this._getNativeEngine();
+        if (!engine || typeof engine.send !== 'function') {
+            if (cb.onFailure) {
+                cb.onFailure({ code: WearEngineCode.ERROR_CODE_GENERIC, data: '@system.wearengine unavailable' });
+            }
+            return;
+        }
+        const textData = message && typeof message.getDescription === 'function'
+            ? message.getDescription()
+            : (message && typeof message.getData === 'function' ? String(message.getData()) : String(message || ''));
+        const rawPayload = message && typeof message.getPayload === 'function' ? message.getPayload() : null;
+        engine.send({
+            bundleName: this.peerPkgName,
+            fingerPrint: this.peerFingerPrint,
+            message: textData,
+            data: rawPayload !== null ? rawPayload : textData,
+            success: function (res) {
+                const result = res || { code: WearEngineCode.COMM_SUCCESS };
+                if (cb.onSuccess) {
+                    cb.onSuccess(result);
+                }
+                if (cb.onSendResult) {
+                    cb.onSendResult({ count: 1, code: result.code });
+                }
+                if (cb.onSendProgress) {
+                    cb.onSendProgress(100);
+                }
+            },
+            fail: function (err) {
+                if (cb.onFailure) {
+                    cb.onFailure(err || { code: WearEngineCode.ERROR_CODE_GENERIC, data: 'send failed' });
+                }
+            }
+        });
+    }
+
+    registerReceiver(callbacks) {
+        const cb = callbacks || {};
+        const engine = this._getNativeEngine();
+        if (!engine || typeof engine.registerReceiver !== 'function') {
+            if (cb.onFailure) {
+                cb.onFailure({ code: WearEngineCode.ERROR_CODE_GENERIC, data: '@system.wearengine unavailable' });
+            }
+            return;
+        }
+        engine.registerReceiver({
+            bundleName: this.peerPkgName,
+            fingerPrint: this.peerFingerPrint,
+            onReceiveMessage: function (msg) {
+                if (cb.onReceiveMessage) {
+                    cb.onReceiveMessage(msg);
+                }
+            },
+            success: function (res) {
+                if (cb.onSuccess) {
+                    cb.onSuccess(res);
+                }
+            },
+            fail: function (err) {
+                if (cb.onFailure) {
+                    cb.onFailure(err || { code: WearEngineCode.ERROR_CODE_GENERIC, data: 'registerReceiver failed' });
+                }
+            }
+        });
+    }
+
+    unregisterReceiver(callbacks) {
+        const cb = callbacks || {};
+        const engine = this._getNativeEngine();
+        if (!engine || typeof engine.unregisterReceiver !== 'function') {
+            return;
+        }
+        engine.unregisterReceiver({
+            bundleName: this.peerPkgName,
+            fingerPrint: this.peerFingerPrint,
+            success: function (res) {
+                if (cb.onSuccess) {
+                    cb.onSuccess(res);
+                }
+            },
+            fail: function (err) {
+                if (cb.onFailure) {
+                    cb.onFailure(err || { code: WearEngineCode.ERROR_CODE_GENERIC, data: 'unregisterReceiver failed' });
+                }
+            }
+        });
+    }
+}
+
+export function createP2pClient(options) {
+    return new P2pClient(options);
 }
