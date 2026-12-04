@@ -1,0 +1,6 @@
+<div class="container">
+    <text class="title">{{ $t('strings.appTitle') }}</text>
+    <text class="status">{{ status }}</text>
+    <text class="reply">{{ lastReply }}</text>
+    <input class="ping-btn" type="button" value="{{ $t('strings.pingButton') }}" onclick="onPingTap" />
+</div>
