@@ -22,6 +22,12 @@ abstract class GenerateKotlinBuildConfigTask : DefaultTask() {
     @get:Input
     abstract val watchAppFingerprint: Property<String>
 
+    @get:Input
+    abstract val spotifyClientId: Property<String>
+
+    @get:Input
+    abstract val spotifyRedirectUri: Property<String>
+
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
 
@@ -40,6 +46,8 @@ abstract class GenerateKotlinBuildConfigTask : DefaultTask() {
                 const val DEBUG: Boolean = ${debugBuild.get()}
                 const val WATCH_APP_PACKAGE: String = "${escapeKotlin(watchAppPackage.get())}"
                 const val WATCH_APP_FINGERPRINT: String = "${escapeKotlin(watchAppFingerprint.get())}"
+                const val SPOTIFY_CLIENT_ID: String = "${escapeKotlin(spotifyClientId.get())}"
+                const val SPOTIFY_REDIRECT_URI: String = "${escapeKotlin(spotifyRedirectUri.get())}"
             }
             """.trimIndent() + "\n"
         )
@@ -48,11 +56,15 @@ abstract class GenerateKotlinBuildConfigTask : DefaultTask() {
 
 val watchAppPackageProp = providers.gradleProperty("WATCH_APP_PACKAGE").orElse("com.spoticontroller.watch")
 val watchAppFingerprintProp = providers.gradleProperty("WATCH_APP_FINGERPRINT").orElse("")
+val spotifyClientIdProp = providers.gradleProperty("SPOTIFY_CLIENT_ID").orElse("")
+val spotifyRedirectUriProp = providers.gradleProperty("SPOTIFY_REDIRECT_URI").orElse("spoticontroller://callback")
 
 val generateDebugBuildConfigKt = tasks.register<GenerateKotlinBuildConfigTask>("generateDebugKotlinBuildConfig") {
     debugBuild.set(true)
     watchAppPackage.set(watchAppPackageProp)
     watchAppFingerprint.set(watchAppFingerprintProp)
+    spotifyClientId.set(spotifyClientIdProp)
+    spotifyRedirectUri.set(spotifyRedirectUriProp)
     outputDir.set(layout.buildDirectory.dir("generated/source/kotlinBuildConfig/debug"))
 }
 
@@ -60,6 +72,8 @@ val generateReleaseBuildConfigKt = tasks.register<GenerateKotlinBuildConfigTask>
     debugBuild.set(false)
     watchAppPackage.set(watchAppPackageProp)
     watchAppFingerprint.set(watchAppFingerprintProp)
+    spotifyClientId.set(spotifyClientIdProp)
+    spotifyRedirectUri.set(spotifyRedirectUriProp)
     outputDir.set(layout.buildDirectory.dir("generated/source/kotlinBuildConfig/release"))
 }
 
