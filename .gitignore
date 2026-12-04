@@ -1,0 +1,34 @@
+# Agent & Planning Folders (never committed)
+docs/
+.superpowers/
+.worktrees/
+worktrees/
+*.plan.md
+*.spec.md
+
+# Android / Gradle
+.gradle/
+**/build/
+local.properties
+.idea/
+*.iml
+*.jks
+*.keystore
+*.p12
+*.csr
+*.cer
+*.p7b
+captures/
+.externalNativeBuild/
+.cxx/
+
+# HarmonyOS / DevEco Studio
+.hvigor/
+oh_modules/
+**/.preview/
+**/build/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
