@@ -39,7 +39,8 @@ interface WearEngineGateway {
     fun registerReceiver(
         device: WearDevice,
         onReceive: (String) -> Unit,
-        onError: (Throwable) -> Unit
+        onError: (Throwable) -> Unit,
+        onRegistered: () -> Unit = {}
     ): Any
 
     fun unregisterReceiver(token: Any)
@@ -107,7 +108,8 @@ class HuaweiWearEngineGateway(context: Context) : WearEngineGateway {
     override fun registerReceiver(
         device: WearDevice,
         onReceive: (String) -> Unit,
-        onError: (Throwable) -> Unit
+        onError: (Throwable) -> Unit,
+        onRegistered: () -> Unit
     ): Any {
         val nativeDevice = device.nativeHandle as Device
         val receiver = Receiver { message ->
@@ -115,6 +117,7 @@ class HuaweiWearEngineGateway(context: Context) : WearEngineGateway {
             onReceive(String(data, StandardCharsets.UTF_8))
         }
         p2pClient.registerReceiver(nativeDevice, receiver)
+            .addOnSuccessListener { onRegistered() }
             .addOnFailureListener { err -> onError(err) }
         return receiver
     }
@@ -196,7 +199,8 @@ class HuaweiWearEngineTransport(
 
     override fun startListening(
         onMessage: (deviceId: String, payload: String) -> Unit,
-        onError: (Throwable) -> Unit
+        onError: (Throwable) -> Unit,
+        onReady: () -> Unit
     ) {
         val sessionId = beginListeningSession()
 
@@ -230,6 +234,11 @@ class HuaweiWearEngineTransport(
                             onError = { err ->
                                 if (activeSessionId == sessionId) {
                                     onError(err)
+                                }
+                            },
+                            onRegistered = {
+                                if (activeSessionId == sessionId) {
+                                    onReady()
                                 }
                             }
                         )

@@ -18,6 +18,7 @@ private class FakeWearEngineGateway : WearEngineGateway {
     var pendingBondedDevicesCallback: ((Result<List<WearDevice>>) -> Unit)? = null
     var deferPermissionRequest = false
     var deferBondedDevices = false
+    var registerFailure: Throwable? = null
     var activeMessageHandler: ((String) -> Unit)? = null
     val sentPayloads = mutableListOf<Pair<String, String>>()
 
@@ -51,10 +52,17 @@ private class FakeWearEngineGateway : WearEngineGateway {
     override fun registerReceiver(
         device: WearDevice,
         onReceive: (String) -> Unit,
-        onError: (Throwable) -> Unit
+        onError: (Throwable) -> Unit,
+        onRegistered: () -> Unit
     ): Any {
         registerCalls++
         activeMessageHandler = onReceive
+        val failure = registerFailure
+        if (failure != null) {
+            onError(failure)
+        } else {
+            onRegistered()
+        }
         return Any()
     }
 
@@ -213,5 +221,97 @@ class HuaweiWearEngineTransportTest {
         assertEquals(1, warnings.size)
         assertTrue(warnings.single().contains("fingerprint", ignoreCase = true))
         assertFalse(PeerConfig("com.spoticontroller.watch", "").isFingerPrintConfigured)
+    }
+
+    @Test
+    fun `onReady fires only after receiver registration succeeds`() {
+        val gateway = FakeWearEngineGateway().apply {
+            permissionGranted = true
+            deferBondedDevices = true
+        }
+        val transport = HuaweiWearEngineTransport(
+            gateway = gateway,
+            peerConfig = PeerConfig(packageName = "com.spoticontroller.watch", fingerPrint = "AA:BB"),
+            isDebugBuild = true,
+            warnLogger = {}
+        )
+        var readyCount = 0
+        val errors = mutableListOf<Throwable>()
+
+        transport.startListening(
+            onMessage = { _, _ -> },
+            onError = { errors.add(it) },
+            onReady = { readyCount++ }
+        )
+
+        assertEquals(0, readyCount)
+        assertEquals(0, gateway.registerCalls)
+
+        gateway.pendingBondedDevicesCallback?.invoke(
+            Result.success(listOf(WearDevice(id = "gt5-1", name = "Watch GT 5", isConnected = true, nativeHandle = "dev1")))
+        )
+
+        assertEquals(1, gateway.registerCalls)
+        assertEquals(1, readyCount)
+        assertTrue(errors.isEmpty())
+    }
+
+    @Test
+    fun `onReady does not fire on permission denial, missing device, or register failure`() {
+        // 1) Permission denied
+        val deniedGateway = FakeWearEngineGateway().apply { permissionGranted = false }
+        var deniedReady = 0
+        HuaweiWearEngineTransport(
+            gateway = deniedGateway,
+            peerConfig = PeerConfig(packageName = "com.spoticontroller.watch", fingerPrint = "AA:BB"),
+            isDebugBuild = true,
+            warnLogger = {}
+        ).startListening(
+            onMessage = { _, _ -> },
+            onError = {},
+            onReady = { deniedReady++ }
+        )
+        assertEquals(0, deniedReady)
+
+        // 2) No connected device
+        val offlineGateway = FakeWearEngineGateway().apply {
+            permissionGranted = true
+            bondedDevicesResult = Result.success(emptyList())
+        }
+        var offlineReady = 0
+        HuaweiWearEngineTransport(
+            gateway = offlineGateway,
+            peerConfig = PeerConfig(packageName = "com.spoticontroller.watch", fingerPrint = "AA:BB"),
+            isDebugBuild = true,
+            warnLogger = {}
+        ).startListening(
+            onMessage = { _, _ -> },
+            onError = {},
+            onReady = { offlineReady++ }
+        )
+        assertEquals(0, offlineReady)
+
+        // 3) registerReceiver async failure
+        val failingRegisterGateway = FakeWearEngineGateway().apply {
+            permissionGranted = true
+            bondedDevicesResult = Result.success(
+                listOf(WearDevice(id = "gt5-1", name = "Watch GT 5", isConnected = true, nativeHandle = "dev1"))
+            )
+            registerFailure = IllegalStateException("registerReceiver failed")
+        }
+        var failedReady = 0
+        val registerErrors = mutableListOf<Throwable>()
+        HuaweiWearEngineTransport(
+            gateway = failingRegisterGateway,
+            peerConfig = PeerConfig(packageName = "com.spoticontroller.watch", fingerPrint = "AA:BB"),
+            isDebugBuild = true,
+            warnLogger = {}
+        ).startListening(
+            onMessage = { _, _ -> },
+            onError = { registerErrors.add(it) },
+            onReady = { failedReady++ }
+        )
+        assertEquals(0, failedReady)
+        assertEquals(1, registerErrors.size)
     }
 }

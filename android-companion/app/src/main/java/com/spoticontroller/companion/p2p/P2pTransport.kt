@@ -7,7 +7,8 @@ package com.spoticontroller.companion.p2p
 interface P2pTransport {
     fun startListening(
         onMessage: (deviceId: String, payload: String) -> Unit,
-        onError: (Throwable) -> Unit = {}
+        onError: (Throwable) -> Unit = {},
+        onReady: () -> Unit = {}
     )
 
     fun stopListening()

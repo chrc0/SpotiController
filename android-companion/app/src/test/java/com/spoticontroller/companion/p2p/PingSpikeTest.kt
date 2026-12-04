@@ -13,10 +13,12 @@ private class FakeP2pTransport : P2pTransport {
 
     override fun startListening(
         onMessage: (deviceId: String, payload: String) -> Unit,
-        onError: (Throwable) -> Unit
+        onError: (Throwable) -> Unit,
+        onReady: () -> Unit
     ) {
         listener = onMessage
         isListening = true
+        onReady()
     }
 
     override fun stopListening() {
@@ -104,5 +106,19 @@ class PingSpikeTest {
         responder.stop()
 
         assertTrue(!transport.isListening)
+    }
+
+    @Test
+    fun `FakeP2pTransport invokes onReady when listening begins`() {
+        val transport = FakeP2pTransport()
+        var readyCount = 0
+
+        transport.startListening(
+            onMessage = { _, _ -> },
+            onReady = { readyCount++ }
+        )
+
+        assertTrue(transport.isListening)
+        assertEquals(1, readyCount)
     }
 }

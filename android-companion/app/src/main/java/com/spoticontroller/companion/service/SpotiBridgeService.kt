@@ -32,17 +32,124 @@ data class BridgeStatus(
 )
 
 /**
+ * Pure-Kotlin coordinator linking [P2pTransport], [P2pProtocol], background request execution,
+ * and [BridgeStatus] transitions so status/error lifecycle can be unit-tested on the JVM.
+ */
+internal class BridgeSession(
+    private val transport: P2pTransport,
+    private val protocol: P2pProtocol,
+    private val executor: ExecutorService,
+    private val isDebugBuild: Boolean,
+    private val isFingerPrintConfigured: Boolean,
+    private val onStatusChanged: (BridgeStatus) -> Unit,
+    private val errorLogger: (String, Throwable) -> Unit = { _, _ -> },
+) {
+    @Volatile
+    private var stopped = false
+
+    fun start() {
+        stopped = false
+        onStatusChanged(BridgeStatus(isRunning = true, detail = STATUS_CONNECTING))
+
+        runCatching {
+            transport.startListening(
+                onMessage = { deviceId, payload ->
+                    if (stopped || executor.isShutdown) return@startListening
+                    try {
+                        executor.execute {
+                            if (stopped) return@execute
+                            val responseJson = runCatching {
+                                protocol.handleRequest(payload)
+                            }.getOrElse { err ->
+                                errorLogger("Unhandled error processing P2P request", err)
+                                """{"ok":false,"error":"${P2pProtocol.ERROR_SPOTIFY_ERROR}"}"""
+                            }
+                            transport.sendMessage(deviceId, responseJson) { sendResult ->
+                                sendResult.fold(
+                                    onSuccess = {
+                                        if (!stopped) {
+                                            onStatusChanged(
+                                                BridgeStatus(
+                                                    isRunning = true,
+                                                    detail = "Connected to $deviceId — reply sent",
+                                                )
+                                            )
+                                        }
+                                    },
+                                    onFailure = { err ->
+                                        errorLogger("Failed to send P2P reply to $deviceId", err)
+                                        if (!stopped) {
+                                            onStatusChanged(
+                                                BridgeStatus(
+                                                    isRunning = true,
+                                                    detail = "Reply failed: ${err.message ?: "unknown"}",
+                                                )
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    } catch (err: RejectedExecutionException) {
+                        errorLogger("Ignored incoming message after executor shutdown", err)
+                    }
+                },
+                onError = { err ->
+                    errorLogger("Wear Engine listener reported error", err)
+                    if (!stopped) {
+                        onStatusChanged(
+                            BridgeStatus(
+                                isRunning = true,
+                                detail = "Wear Engine waiting: ${err.message ?: err::class.java.simpleName}",
+                            )
+                        )
+                    }
+                },
+                onReady = {
+                    if (!stopped) {
+                        val readyDetail = if (isDebugBuild && !isFingerPrintConfigured) {
+                            "$STATUS_LISTENING (warning: WATCH_APP_FINGERPRINT blank)"
+                        } else {
+                            STATUS_LISTENING
+                        }
+                        onStatusChanged(BridgeStatus(isRunning = true, detail = readyDetail))
+                    }
+                },
+            )
+        }.onFailure { err ->
+            errorLogger("Wear Engine unavailable", err)
+            if (!stopped) {
+                onStatusChanged(
+                    BridgeStatus(
+                        isRunning = true,
+                        detail = "Wear Engine unavailable: ${err.message ?: err::class.java.simpleName}",
+                    )
+                )
+            }
+        }
+    }
+
+    fun stop() {
+        stopped = true
+        runCatching { transport.stopListening() }
+        onStatusChanged(BridgeStatus(isRunning = false, detail = STATUS_STOPPED))
+    }
+
+    companion object {
+        const val STATUS_CONNECTING = "Connecting to Wear Engine..."
+        const val STATUS_LISTENING = "Listening for Watch GT 5"
+        const val STATUS_STOPPED = "Stopped"
+    }
+}
+
+/**
  * Foreground service bridging Huawei Wear Engine P2P messages from the Watch GT 5
  * to [P2pProtocol] and [SpotifyApiClient] on a dedicated background executor.
  */
 class SpotiBridgeService : Service() {
 
     private val requestExecutor: ExecutorService = Executors.newSingleThreadExecutor()
-
-    @Volatile
-    private var isDestroyed = false
-
-    private var transport: P2pTransport? = null
+    private var activeSession: BridgeSession? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -67,10 +174,23 @@ class SpotiBridgeService : Service() {
         return START_STICKY
     }
 
+    override fun onTimeout(startId: Int) {
+        Log.w(TAG, "Foreground service timeout reached for startId=$startId; stopping gracefully")
+        stopBridge()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "Foreground service timeout reached for startId=$startId type=$fgsType; stopping gracefully")
+        stopBridge()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        isDestroyed = true
         stopBridge()
         requestExecutor.shutdownNow()
         super.onDestroy()
@@ -82,7 +202,7 @@ class SpotiBridgeService : Service() {
                 startForeground(
                     NOTIFICATION_ID,
                     notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
                 )
             } else {
                 startForeground(NOTIFICATION_ID, notification)
@@ -95,7 +215,7 @@ class SpotiBridgeService : Service() {
         }
 
     private fun startBridge() {
-        runCatching { transport?.stopListening() }
+        activeSession?.stop()
 
         val clientId = getConfiguredClientId(this)
         val tokenStore = EncryptedPrefsTokenStore(this)
@@ -108,95 +228,24 @@ class SpotiBridgeService : Service() {
         val protocol = P2pProtocol(apiClient)
         val peerConfig = PeerConfig()
         val p2p = HuaweiWearEngineTransport(this, peerConfig)
-        transport = p2p
 
-        val initialNote = if (BuildConfig.DEBUG && !peerConfig.isFingerPrintConfigured) {
-            "Listening (warning: WATCH_APP_FINGERPRINT is blank)"
-        } else {
-            "Connecting to Wear Engine..."
-        }
-        updateStatus(BridgeStatus(isRunning = true, detail = initialNote))
-
-        runCatching {
-            p2p.startListening(
-                onMessage = { deviceId, payload ->
-                    if (isDestroyed || requestExecutor.isShutdown) return@startListening
-                    try {
-                        requestExecutor.execute {
-                            if (isDestroyed) return@execute
-                            val responseJson = runCatching {
-                                protocol.handleRequest(payload)
-                            }.getOrElse { err ->
-                                Log.e(TAG, "Unhandled error processing P2P request", err)
-                                """{"ok":false,"error":"${P2pProtocol.ERROR_SPOTIFY_ERROR}"}"""
-                            }
-                            p2p.sendMessage(deviceId, responseJson) { sendResult ->
-                                sendResult.fold(
-                                    onSuccess = {
-                                        if (!isDestroyed) {
-                                            updateStatus(
-                                                BridgeStatus(
-                                                    isRunning = true,
-                                                    detail = "Connected to $deviceId — reply sent",
-                                                )
-                                            )
-                                        }
-                                    },
-                                    onFailure = { err ->
-                                        Log.w(TAG, "Failed to send P2P reply to $deviceId", err)
-                                        if (!isDestroyed) {
-                                            updateStatus(
-                                                BridgeStatus(
-                                                    isRunning = true,
-                                                    detail = "Reply failed: ${err.message ?: "unknown"}",
-                                                )
-                                            )
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                    } catch (err: RejectedExecutionException) {
-                        Log.w(TAG, "Ignored incoming message after executor shutdown", err)
-                    }
-                },
-                onError = { err ->
-                    Log.w(TAG, "Wear Engine listener reported error", err)
-                    if (!isDestroyed) {
-                        updateStatus(
-                            BridgeStatus(
-                                isRunning = true,
-                                detail = "Wear Engine waiting: ${err.message ?: err::class.java.simpleName}",
-                            )
-                        )
-                    }
-                },
-            )
-            updateStatus(
-                BridgeStatus(
-                    isRunning = true,
-                    detail = if (BuildConfig.DEBUG && !peerConfig.isFingerPrintConfigured) {
-                        "Listening (warning: WATCH_APP_FINGERPRINT blank)"
-                    } else {
-                        "Listening for Watch GT 5"
-                    },
-                )
-            )
-        }.onFailure { err ->
-            Log.e(TAG, "Wear Engine unavailable", err)
-            updateStatus(
-                BridgeStatus(
-                    isRunning = true,
-                    detail = "Wear Engine unavailable: ${err.message ?: err::class.java.simpleName}",
-                )
-            )
-        }
+        val session = BridgeSession(
+            transport = p2p,
+            protocol = protocol,
+            executor = requestExecutor,
+            isDebugBuild = BuildConfig.DEBUG,
+            isFingerPrintConfigured = peerConfig.isFingerPrintConfigured,
+            onStatusChanged = ::updateStatus,
+            errorLogger = { msg, err -> Log.w(TAG, msg, err) },
+        )
+        activeSession = session
+        session.start()
     }
 
     private fun stopBridge() {
-        runCatching { transport?.stopListening() }
-        transport = null
-        updateStatus(BridgeStatus(isRunning = false, detail = "Stopped"))
+        activeSession?.stop()
+        activeSession = null
+        updateStatus(BridgeStatus(isRunning = false, detail = BridgeSession.STATUS_STOPPED))
     }
 
     private fun ensureNotificationChannel() {
@@ -253,7 +302,7 @@ class SpotiBridgeService : Service() {
         private const val KEY_SPOTIFY_CLIENT_ID = "spotify_client_id"
 
         @Volatile
-        var currentStatus: BridgeStatus = BridgeStatus(isRunning = false, detail = "Stopped")
+        var currentStatus: BridgeStatus = BridgeStatus(isRunning = false, detail = BridgeSession.STATUS_STOPPED)
             private set
 
         private val statusListeners = CopyOnWriteArraySet<(BridgeStatus) -> Unit>()
