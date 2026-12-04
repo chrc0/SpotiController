@@ -93,6 +93,10 @@ export default {
         });
     },
 
+    onRetryTap() {
+        this.loadRecent();
+    },
+
     onBackTap() {
         if (this._nav) {
             this._nav.goIndex();

@@ -37,9 +37,7 @@ export default {
         this.offset = typeof this.offset === 'number' && this.offset >= 0 ? this.offset : 0;
         this.albumsOffset = typeof this.albumsOffset === 'number' && this.albumsOffset >= 0 ? this.albumsOffset : 0;
         this.headerTitle = this.albumName ? String(this.albumName) : this.title;
-        if (!Array.isArray(this.prevOffsets)) {
-            this.prevOffsets = [];
-        }
+        this.prevOffsets = [];
     },
 
     onShow() {
@@ -85,7 +83,7 @@ export default {
                 self.isEmpty = list.length === 0;
                 return;
             }
-            if (rollbackState) {
+            if (rollbackState && typeof rollbackState.offset === 'number' && Array.isArray(rollbackState.prevOffsets)) {
                 self.offset = rollbackState.offset;
                 self.prevOffsets = rollbackState.prevOffsets;
                 self.hasPrev = self.prevOffsets.length > 0 || self.offset > 0;
@@ -152,6 +150,10 @@ export default {
                 applyErrorBanner(self, errCode);
             }
         });
+    },
+
+    onRetryTap() {
+        this.loadTracks();
     },
 
     onBackTap() {

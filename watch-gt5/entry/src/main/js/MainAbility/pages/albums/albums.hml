@@ -9,7 +9,7 @@
     <div class="error-box" if="{{ hasError }}">
         <text class="error-text">{{ errorBanner }}</text>
         <text class="error-hint" if="{{ errorHint !== '' }}">{{ errorHint }}</text>
-        <input class="retry-btn" type="button" value="Tentar novamente" onclick="loadAlbums" />
+        <input class="retry-btn" type="button" value="Tentar novamente" onclick="onRetryTap" />
     </div>
 
     <text class="state-text" if="{{ !loading && !hasError && isEmpty }}">Nenhum álbum salvo</text>

@@ -30,9 +30,7 @@ export default {
         this._bridge = options.p2pBridge || p2pBridge;
         this._nav = resolveNavigator(options);
         this.offset = typeof this.offset === 'number' && this.offset >= 0 ? this.offset : 0;
-        if (!Array.isArray(this.prevOffsets)) {
-            this.prevOffsets = [];
-        }
+        this.prevOffsets = [];
     },
 
     onShow() {
@@ -68,7 +66,7 @@ export default {
                 self.isEmpty = list.length === 0;
                 return;
             }
-            if (rollbackState) {
+            if (rollbackState && typeof rollbackState.offset === 'number' && Array.isArray(rollbackState.prevOffsets)) {
                 self.offset = rollbackState.offset;
                 self.prevOffsets = rollbackState.prevOffsets;
                 self.hasPrev = self.prevOffsets.length > 0 || self.offset > 0;
@@ -115,6 +113,10 @@ export default {
         if (this._nav) {
             this._nav.goAlbumTracks(album, this.offset);
         }
+    },
+
+    onRetryTap() {
+        this.loadAlbums();
     },
 
     onBackTap() {

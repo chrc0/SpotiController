@@ -13,9 +13,14 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const mainAbilityDir = path.resolve(__dirname, '../entry/src/main/js/MainAbility');
 
 function mountPage(pageDef, deps = {}, params = {}) {
+    const clonedData = {};
+    for (const key of Object.keys(pageDef.data)) {
+        const val = pageDef.data[key];
+        clonedData[key] = Array.isArray(val) ? val.slice() : val;
+    }
     const instance = {
         ...pageDef,
-        data: { ...pageDef.data, ...params }
+        data: { ...clonedData, ...params }
     };
     for (const key of Object.keys(instance.data)) {
         Object.defineProperty(instance, key, {
@@ -585,6 +590,162 @@ test('albumTracks: supports Next/Prev variable-size pagination and error banner 
     await flushPromises();
     assert.equal(page.offset, 0);
     assert.equal(page.hasPrev, false);
+
+    page.onDestroy();
+});
+
+test('albums: onRetryTap and click-event arg on loadAlbums preserve offset and prevOffsets on failure', async () => {
+    let shouldFail = false;
+    const bridge = createFakeBridge((action, payload) => {
+        if (action === 'GET_ALBUMS') {
+            if (shouldFail) {
+                return { ok: false, data: null, error: 'PHONE_DISCONNECTED' };
+            }
+            if (payload.offset === 0) {
+                return {
+                    ok: true,
+                    data: {
+                        items: [
+                            { id: 'a1', name: 'Album 1', artist: 'Art 1', uri: 'spotify:album:a1' },
+                            { id: 'a2', name: 'Album 2', artist: 'Art 2', uri: 'spotify:album:a2' }
+                        ],
+                        hasMore: true
+                    },
+                    error: null
+                };
+            }
+            return {
+                ok: true,
+                data: {
+                    items: [{ id: 'a3', name: 'Album 3', artist: 'Art 3', uri: 'spotify:album:a3' }],
+                    hasMore: false
+                },
+                error: null
+            };
+        }
+        return { ok: true, data: {}, error: null };
+    });
+    const page = mountPage(albumsPage, { p2pBridge: bridge, router: createFakeRouter() });
+
+    page.onShow();
+    await flushPromises();
+
+    // Advance to page 2 (offset=2, prevOffsets=[0])
+    page.onNextPageTap();
+    await flushPromises();
+    assert.equal(page.offset, 2);
+    assert.deepEqual(page.prevOffsets, [0]);
+
+    // Simulate failed retry via onRetryTap({ type: 'click' }) and direct loadAlbums({ type: 'click' })
+    shouldFail = true;
+    page.onRetryTap({ type: 'click' });
+    await flushPromises();
+    assert.equal(page.offset, 2);
+    assert.deepEqual(page.prevOffsets, [0]);
+    assert.equal(page.hasPrev, true);
+    assert.equal(page.errorBanner, 'Celular desconectado');
+
+    page.loadAlbums({ type: 'click' });
+    await flushPromises();
+    assert.equal(page.offset, 2);
+    assert.deepEqual(page.prevOffsets, [0]);
+    assert.equal(page.hasPrev, true);
+
+    page.onDestroy();
+});
+
+test('albumTracks: onRetryTap and click-event arg on loadTracks preserve offset and prevOffsets on failure', async () => {
+    let shouldFail = false;
+    const bridge = createFakeBridge((action, payload) => {
+        if (action === 'GET_ALBUM_TRACKS') {
+            if (shouldFail) {
+                return { ok: false, data: null, error: 'NETWORK_ERROR' };
+            }
+            if (payload.offset === 0) {
+                return {
+                    ok: true,
+                    data: {
+                        items: [
+                            { id: 't1', name: 'Track 1', artist: 'Band', uri: 'spotify:track:t1' },
+                            { id: 't2', name: 'Track 2', artist: 'Band', uri: 'spotify:track:t2' }
+                        ],
+                        hasMore: true
+                    },
+                    error: null
+                };
+            }
+            return {
+                ok: true,
+                data: {
+                    items: [{ id: 't3', name: 'Track 3', artist: 'Band', uri: 'spotify:track:t3' }],
+                    hasMore: false
+                },
+                error: null
+            };
+        }
+        return { ok: true, data: {}, error: null };
+    });
+    const page = mountPage(
+        albumTracksPage,
+        { p2pBridge: bridge, router: createFakeRouter() },
+        { albumId: 'alb-1', albumUri: 'spotify:album:alb-1', albumName: 'Album', albumsOffset: 4, offset: 0 }
+    );
+
+    page.onShow();
+    await flushPromises();
+
+    // Advance to page 2 (offset=2, prevOffsets=[0])
+    page.onNextPageTap();
+    await flushPromises();
+    assert.equal(page.offset, 2);
+    assert.deepEqual(page.prevOffsets, [0]);
+
+    // Simulate failed retry via onRetryTap({ type: 'click' }) and direct loadTracks({ type: 'click' })
+    shouldFail = true;
+    page.onRetryTap({ type: 'click' });
+    await flushPromises();
+    assert.equal(page.offset, 2);
+    assert.deepEqual(page.prevOffsets, [0]);
+    assert.equal(page.hasPrev, true);
+    assert.equal(page.errorBanner, 'Sem internet no celular');
+
+    page.loadTracks({ type: 'click' });
+    await flushPromises();
+    assert.equal(page.offset, 2);
+    assert.deepEqual(page.prevOffsets, [0]);
+    assert.equal(page.hasPrev, true);
+
+    page.onDestroy();
+});
+
+test('recent: onRetryTap reloads GET_RECENT cleanly', async () => {
+    let shouldFail = true;
+    const bridge = createFakeBridge((action) => {
+        if (action === 'GET_RECENT') {
+            if (shouldFail) {
+                return { ok: false, data: null, error: 'PHONE_DISCONNECTED' };
+            }
+            return {
+                ok: true,
+                data: {
+                    items: [{ id: 't1', name: 'Track One', artist: 'Artist One', uri: 'spotify:track:t1' }]
+                },
+                error: null
+            };
+        }
+        return { ok: true, data: {}, error: null };
+    });
+    const page = mountPage(recentPage, { p2pBridge: bridge, router: createFakeRouter() });
+
+    page.onShow();
+    await flushPromises();
+    assert.equal(page.hasError, true);
+
+    shouldFail = false;
+    page.onRetryTap({ type: 'click' });
+    await flushPromises();
+    assert.equal(page.hasError, false);
+    assert.equal(page.items.length, 1);
 
     page.onDestroy();
 });
