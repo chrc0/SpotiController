@@ -10,6 +10,14 @@ import okhttp3.Request
 import java.io.IOException
 
 /**
+ * Provides valid and refreshable Spotify OAuth access tokens.
+ */
+interface AccessTokenProvider {
+    fun getValidAccessToken(): Result<String>
+    fun refreshAccessToken(): Result<String>
+}
+
+/**
  * Manages Spotify OAuth 2.0 Authorization Code with PKCE and synchronized token refresh.
  */
 class SpotifyAuthManager(
@@ -21,7 +29,7 @@ class SpotifyAuthManager(
     private val authEndpointUrl: String = DEFAULT_AUTH_ENDPOINT_URL,
     private val clock: () -> Long = System::currentTimeMillis,
     private val expirySkewMs: Long = DEFAULT_EXPIRY_SKEW_MS,
-) {
+) : AccessTokenProvider {
     private val refreshLock = Any()
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -97,7 +105,7 @@ class SpotifyAuthManager(
     /**
      * Returns a valid access token, automatically refreshing if expired or within [expirySkewMs].
      */
-    fun getValidAccessToken(): Result<String> = synchronized(refreshLock) {
+    override fun getValidAccessToken(): Result<String> = synchronized(refreshLock) {
         val current = tokenStore.read()
             ?: return Result.failure(IllegalStateException("Not authenticated with Spotify"))
         val now = clock()
@@ -110,7 +118,7 @@ class SpotifyAuthManager(
     /**
      * Forces a token refresh using the stored refresh token (e.g., after an HTTP 401 response).
      */
-    fun refreshAccessToken(): Result<String> = synchronized(refreshLock) {
+    override fun refreshAccessToken(): Result<String> = synchronized(refreshLock) {
         val current = tokenStore.read()
             ?: return Result.failure(IllegalStateException("Not authenticated with Spotify"))
         refreshAccessTokenLocked(current)
