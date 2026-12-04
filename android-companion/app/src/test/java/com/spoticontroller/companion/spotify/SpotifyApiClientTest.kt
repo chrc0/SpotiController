@@ -1,6 +1,7 @@
 package com.spoticontroller.companion.spotify
 
 import com.spoticontroller.companion.auth.AccessTokenProvider
+import com.spoticontroller.companion.auth.SpotifyAuthException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -15,6 +16,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class SpotifyApiClientTest {
@@ -412,6 +414,44 @@ class SpotifyApiClientTest {
         val netResult = client.getRecentTracks()
         assertTrue(netResult is ApiResult.Failure)
         assertTrue((netResult as ApiResult.Failure).error is ApiError.NetworkError)
+    }
+
+    @Test
+    fun `getValidAccessToken IOException maps to NetworkError and SpotifyAuthException maps to NotAuthenticated`() {
+        tokenProvider.validResult = Result.failure(IOException("Timeout reaching Spotify token endpoint"))
+
+        val ioResult = client.getCurrentPlayback()
+
+        assertEquals(ApiResult.Failure(ApiError.NetworkError("Timeout reaching Spotify token endpoint")), ioResult)
+        assertEquals(0, server.requestCount)
+
+        tokenProvider.validResult = Result.failure(SpotifyAuthException(400, "invalid_grant"))
+
+        val authResult = client.getCurrentPlayback()
+
+        assertEquals(ApiResult.Failure(ApiError.NotAuthenticated), authResult)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `401 refresh IOException maps to NetworkError and SpotifyAuthException maps to NotAuthenticated`() {
+        tokenProvider.refreshResult = Result.failure(IOException("Offline during refresh"))
+        server.enqueue(MockResponse().setResponseCode(401))
+
+        val ioResult = client.nextTrack()
+
+        assertEquals(ApiResult.Failure(ApiError.NetworkError("Offline during refresh")), ioResult)
+        assertEquals(1, tokenProvider.refreshCalls)
+        assertEquals(1, server.requestCount)
+
+        tokenProvider.refreshResult = Result.failure(SpotifyAuthException(400, "Refresh token revoked"))
+        server.enqueue(MockResponse().setResponseCode(401))
+
+        val authResult = client.nextTrack()
+
+        assertEquals(ApiResult.Failure(ApiError.NotAuthenticated), authResult)
+        assertEquals(2, tokenProvider.refreshCalls)
+        assertEquals(2, server.requestCount)
     }
 
     private class FakeAccessTokenProvider : AccessTokenProvider {

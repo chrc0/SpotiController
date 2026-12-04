@@ -1,6 +1,7 @@
 package com.spoticontroller.companion.spotify
 
 import com.spoticontroller.companion.auth.AccessTokenProvider
+import com.spoticontroller.companion.auth.SpotifyAuthException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -201,16 +202,18 @@ class SpotifyApiClient(
         body: RequestBody? = null,
         crossinline mapper: (statusCode: Int, rawBody: String) -> ApiResult<T>,
     ): ApiResult<T> {
-        val initialToken = tokenProvider.getValidAccessToken().getOrNull()
-            ?: return ApiResult.Failure(ApiError.NotAuthenticated)
+        val initialToken = tokenProvider.getValidAccessToken().getOrElse { ex ->
+            return ApiResult.Failure(mapTokenFailure(ex))
+        }
 
         val firstAttempt = performCall(method, url, pathSegments, body, initialToken, mapper)
         if (firstAttempt !is CallOutcome.Unauthorized) {
             return firstAttempt.toResult()
         }
 
-        val refreshedToken = tokenProvider.refreshAccessToken().getOrNull()
-            ?: return ApiResult.Failure(ApiError.NotAuthenticated)
+        val refreshedToken = tokenProvider.refreshAccessToken().getOrElse { ex ->
+            return ApiResult.Failure(mapTokenFailure(ex))
+        }
 
         val retryAttempt = performCall(method, url, pathSegments, body, refreshedToken, mapper)
         return when (retryAttempt) {
@@ -218,6 +221,13 @@ class SpotifyApiClient(
             else -> retryAttempt.toResult()
         }
     }
+
+    private fun mapTokenFailure(error: Throwable): ApiError =
+        if (error is IOException && error !is SpotifyAuthException) {
+            ApiError.NetworkError(error.message ?: "Network error")
+        } else {
+            ApiError.NotAuthenticated
+        }
 
     private inline fun <T> performCall(
         method: String,
