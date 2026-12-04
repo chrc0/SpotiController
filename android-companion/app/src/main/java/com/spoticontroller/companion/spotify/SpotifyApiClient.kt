@@ -16,6 +16,30 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 
 /**
+ * Backend contract consumed by [com.spoticontroller.companion.p2p.P2pProtocol].
+ */
+interface SpotifyControllerBackend {
+    fun getCurrentPlayback(): ApiResult<CompactPlayback>
+    fun togglePlayPause(currentlyPlaying: Boolean): ApiResult<Unit>
+    fun nextTrack(): ApiResult<Unit>
+    fun previousTrack(): ApiResult<Unit>
+    fun setVolume(percent: Int): ApiResult<Unit>
+    fun setShuffle(enabled: Boolean): ApiResult<Unit>
+    fun setRepeat(mode: String): ApiResult<Unit>
+    fun getRecentTracks(limit: Int = SpotifyApiClient.DEFAULT_LIMIT): ApiResult<List<CompactTrack>>
+    fun getSavedAlbums(
+        limit: Int = SpotifyApiClient.DEFAULT_LIMIT,
+        offset: Int = 0,
+    ): ApiResult<List<CompactAlbum>>
+    fun getAlbumTracks(
+        albumId: String,
+        limit: Int = SpotifyApiClient.DEFAULT_LIMIT,
+        offset: Int = 0,
+    ): ApiResult<List<CompactTrack>>
+    fun playItem(uri: String, contextUri: String? = null): ApiResult<Unit>
+}
+
+/**
  * Synchronous Spotify Web API client that maps responses to compact watch-ready DTOs
  * and retries once after an HTTP 401 via [AccessTokenProvider.refreshAccessToken].
  */
@@ -23,10 +47,10 @@ class SpotifyApiClient(
     private val tokenProvider: AccessTokenProvider,
     private val httpClient: OkHttpClient = OkHttpClient(),
     private val baseUrl: String = DEFAULT_BASE_URL,
-) {
+) : SpotifyControllerBackend {
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun getCurrentPlayback(): ApiResult<CompactPlayback> {
+    override fun getCurrentPlayback(): ApiResult<CompactPlayback> {
         val url = buildUrl(listOf("me", "player"))
         return executeJson(method = "GET", url = url, pathSegments = listOf("me", "player")) { statusCode, rawBody ->
             if (statusCode == 204 || rawBody.isBlank()) {
@@ -49,7 +73,7 @@ class SpotifyApiClient(
         }
     }
 
-    fun togglePlayPause(currentlyPlaying: Boolean): ApiResult<Unit> {
+    override fun togglePlayPause(currentlyPlaying: Boolean): ApiResult<Unit> {
         val action = if (currentlyPlaying) "pause" else "play"
         val segments = listOf("me", "player", action)
         return executeEmptyCommand(
@@ -60,7 +84,7 @@ class SpotifyApiClient(
         )
     }
 
-    fun nextTrack(): ApiResult<Unit> {
+    override fun nextTrack(): ApiResult<Unit> {
         val segments = listOf("me", "player", "next")
         return executeEmptyCommand(
             method = "POST",
@@ -70,7 +94,7 @@ class SpotifyApiClient(
         )
     }
 
-    fun previousTrack(): ApiResult<Unit> {
+    override fun previousTrack(): ApiResult<Unit> {
         val segments = listOf("me", "player", "previous")
         return executeEmptyCommand(
             method = "POST",
@@ -80,7 +104,7 @@ class SpotifyApiClient(
         )
     }
 
-    fun setVolume(percent: Int): ApiResult<Unit> {
+    override fun setVolume(percent: Int): ApiResult<Unit> {
         val clamped = percent.coerceIn(0, 100)
         val segments = listOf("me", "player", "volume")
         return executeEmptyCommand(
@@ -91,7 +115,7 @@ class SpotifyApiClient(
         )
     }
 
-    fun setShuffle(enabled: Boolean): ApiResult<Unit> {
+    override fun setShuffle(enabled: Boolean): ApiResult<Unit> {
         val segments = listOf("me", "player", "shuffle")
         return executeEmptyCommand(
             method = "PUT",
@@ -101,7 +125,7 @@ class SpotifyApiClient(
         )
     }
 
-    fun setRepeat(mode: String): ApiResult<Unit> {
+    override fun setRepeat(mode: String): ApiResult<Unit> {
         if (mode !in VALID_REPEAT_MODES) {
             return ApiResult.Failure(ApiError.HttpError(400, "Invalid repeat mode: $mode"))
         }
@@ -114,7 +138,7 @@ class SpotifyApiClient(
         )
     }
 
-    fun getRecentTracks(limit: Int = DEFAULT_LIMIT): ApiResult<List<CompactTrack>> {
+    override fun getRecentTracks(limit: Int): ApiResult<List<CompactTrack>> {
         val clampedLimit = limit.coerceIn(MIN_LIMIT, MAX_LIMIT)
         val segments = listOf("me", "player", "recently-played")
         return executeJson(
@@ -127,7 +151,7 @@ class SpotifyApiClient(
         }
     }
 
-    fun getSavedAlbums(limit: Int = DEFAULT_LIMIT, offset: Int = 0): ApiResult<List<CompactAlbum>> {
+    override fun getSavedAlbums(limit: Int, offset: Int): ApiResult<List<CompactAlbum>> {
         val clampedLimit = limit.coerceIn(MIN_LIMIT, MAX_LIMIT)
         val clampedOffset = offset.coerceAtLeast(0)
         val segments = listOf("me", "albums")
@@ -144,10 +168,10 @@ class SpotifyApiClient(
         }
     }
 
-    fun getAlbumTracks(
+    override fun getAlbumTracks(
         albumId: String,
-        limit: Int = DEFAULT_LIMIT,
-        offset: Int = 0,
+        limit: Int,
+        offset: Int,
     ): ApiResult<List<CompactTrack>> {
         if (albumId.isBlank()) {
             return ApiResult.Failure(ApiError.HttpError(400, "albumId must not be blank"))
@@ -168,7 +192,7 @@ class SpotifyApiClient(
         }
     }
 
-    fun playItem(uri: String, contextUri: String? = null): ApiResult<Unit> {
+    override fun playItem(uri: String, contextUri: String?): ApiResult<Unit> {
         if (uri.isBlank()) {
             return ApiResult.Failure(ApiError.HttpError(400, "uri must not be blank"))
         }
