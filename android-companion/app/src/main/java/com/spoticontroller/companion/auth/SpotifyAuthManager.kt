@@ -214,7 +214,7 @@ class SpotifyAuthManager(
 
     companion object {
         const val SCOPES =
-            "user-read-playback-state user-modify-playback-state user-read-recently-played user-library-read"
+            "user-read-playback-state user-modify-playback-state user-read-recently-played user-library-read user-library-modify"
         const val DEFAULT_AUTH_ENDPOINT_URL = "https://accounts.spotify.com/authorize"
         const val DEFAULT_TOKEN_ENDPOINT_URL = "https://accounts.spotify.com/api/token"
         const val DEFAULT_REDIRECT_URI = "spoticontroller://callback"

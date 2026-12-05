@@ -96,7 +96,7 @@ class SpotifyAuthManagerTest {
         assertEquals("test-challenge-123", params["code_challenge"])
         assertEquals("state-xyz", params["state"])
         assertEquals(
-            "user-read-playback-state user-modify-playback-state user-read-recently-played user-library-read",
+            "user-read-playback-state user-modify-playback-state user-read-recently-played user-library-read user-library-modify",
             params["scope"]
         )
     }

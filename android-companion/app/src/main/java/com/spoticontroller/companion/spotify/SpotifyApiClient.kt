@@ -38,6 +38,7 @@ interface SpotifyControllerBackend {
         offset: Int = 0,
     ): ApiResult<List<CompactTrack>>
     fun playItem(uri: String, contextUri: String? = null): ApiResult<Unit>
+    fun setTrackSaved(trackId: String, saved: Boolean): ApiResult<Boolean> = ApiResult.Success(saved)
 }
 
 /**
@@ -48,17 +49,24 @@ class SpotifyApiClient(
     private val tokenProvider: AccessTokenProvider,
     private val httpClient: OkHttpClient = defaultHttpClient(),
     private val baseUrl: String = DEFAULT_BASE_URL,
+    private val checkSavedTracks: Boolean = true,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : SpotifyControllerBackend {
     private val json = Json { ignoreUnknownKeys = true }
+    private val savedCacheLock = Any()
+    private var cachedTrackId: String? = null
+    private var cachedIsSaved: Boolean = false
+    private var cachedAtMs: Long = 0L
 
     override fun getCurrentPlayback(): ApiResult<CompactPlayback> {
         val url = buildUrl(listOf("me", "player"))
-        return executeJson(method = "GET", url = url, pathSegments = listOf("me", "player")) { statusCode, rawBody ->
+        val baseResult = executeJson(method = "GET", url = url, pathSegments = listOf("me", "player")) { statusCode, rawBody ->
             if (statusCode == 204 || rawBody.isBlank()) {
                 ApiResult.Failure(ApiError.NoActiveDevice)
             } else {
                 val dto = json.decodeFromString<PlaybackStateResponse>(rawBody)
                 val item = dto.item
+                val cleanTrackId = item?.id?.takeIf { it.isNotBlank() }
                 ApiResult.Success(
                     CompactPlayback(
                         isPlaying = dto.isPlaying,
@@ -68,10 +76,27 @@ class SpotifyApiClient(
                         shuffle = dto.shuffleState,
                         repeat = dto.repeatState,
                         uri = item?.uri?.takeIf { it.isNotBlank() },
+                        trackId = cleanTrackId,
+                        contextUri = dto.context?.uri?.takeIf { it.isNotBlank() },
+                        progressMs = (dto.progressMs ?: 0L).coerceAtLeast(0L),
+                        durationMs = (item?.durationMs ?: 0L).coerceAtLeast(0L),
+                        isSaved = false,
+                        deviceName = truncateCompact(dto.device?.name.orEmpty(), MAX_DEVICE_NAME_LENGTH),
+                        canPrev = dto.actions?.disallows?.skippingPrev != true,
+                        canNext = dto.actions?.disallows?.skippingNext != true,
                     )
                 )
             }
         }
+        if (baseResult !is ApiResult.Success) {
+            return baseResult
+        }
+        val playback = baseResult.value
+        val trackId = playback.trackId
+        if (!checkSavedTracks || trackId.isNullOrBlank()) {
+            return baseResult
+        }
+        return ApiResult.Success(playback.copy(isSaved = resolveIsSaved(trackId)))
     }
 
     override fun togglePlayPause(currentlyPlaying: Boolean): ApiResult<Unit> {
@@ -209,6 +234,71 @@ class SpotifyApiClient(
             pathSegments = segments,
             body = payload.toRequestBody(JSON_MEDIA_TYPE),
         )
+    }
+
+    override fun setTrackSaved(trackId: String, saved: Boolean): ApiResult<Boolean> {
+        val trimmedId = trackId.trim()
+        if (trimmedId.isBlank()) {
+            return ApiResult.Failure(ApiError.HttpError(400, "trackId must not be blank"))
+        }
+        val segments = listOf("me", "tracks")
+        val method = if (saved) "PUT" else "DELETE"
+        val requestBody = if (saved) EMPTY_BODY else null
+        val result = executeJson(
+            method = method,
+            url = buildUrl(segments, mapOf("ids" to trimmedId)),
+            pathSegments = segments,
+            body = requestBody,
+        ) { _, _ ->
+            ApiResult.Success(saved)
+        }
+        return when (result) {
+            is ApiResult.Success -> {
+                updateSavedCache(trimmedId, saved)
+                result
+            }
+            is ApiResult.Failure -> {
+                val err = result.error
+                if (err is ApiError.HttpError && err.code == 403) {
+                    ApiResult.Failure(ApiError.NotAuthenticated)
+                } else {
+                    result
+                }
+            }
+        }
+    }
+
+    private fun resolveIsSaved(trackId: String): Boolean {
+        val now = clock()
+        synchronized(savedCacheLock) {
+            if (cachedTrackId == trackId && now - cachedAtMs < SAVED_CACHE_TTL_MS) {
+                return cachedIsSaved
+            }
+        }
+        val segments = listOf("me", "tracks", "contains")
+        val containsResult = executeJson(
+            method = "GET",
+            url = buildUrl(segments, mapOf("ids" to trackId)),
+            pathSegments = segments,
+        ) { _, rawBody ->
+            val flags = json.decodeFromString<List<Boolean>>(rawBody)
+            ApiResult.Success(flags.firstOrNull() == true)
+        }
+        return when (containsResult) {
+            is ApiResult.Success -> {
+                updateSavedCache(trackId, containsResult.value)
+                containsResult.value
+            }
+            is ApiResult.Failure -> false
+        }
+    }
+
+    private fun updateSavedCache(trackId: String, isSaved: Boolean) {
+        synchronized(savedCacheLock) {
+            cachedTrackId = trackId
+            cachedIsSaved = isSaved
+            cachedAtMs = clock()
+        }
     }
 
     private fun executeEmptyCommand(
@@ -352,15 +442,35 @@ class SpotifyApiClient(
     @Serializable
     private data class PlaybackStateResponse(
         @SerialName("is_playing") val isPlaying: Boolean = false,
+        @SerialName("progress_ms") val progressMs: Long? = null,
         @SerialName("shuffle_state") val shuffleState: Boolean = false,
         @SerialName("repeat_state") val repeatState: String = "off",
+        val context: SpotifyContextDto? = null,
         val device: SpotifyDeviceDto? = null,
+        val actions: SpotifyActionsDto? = null,
         val item: SpotifyTrackDto? = null,
     )
 
     @Serializable
+    private data class SpotifyContextDto(
+        val uri: String? = null,
+    )
+
+    @Serializable
     private data class SpotifyDeviceDto(
+        val name: String? = null,
         @SerialName("volume_percent") val volumePercent: Int? = null,
+    )
+
+    @Serializable
+    private data class SpotifyActionsDto(
+        val disallows: SpotifyDisallowsDto? = null,
+    )
+
+    @Serializable
+    private data class SpotifyDisallowsDto(
+        @SerialName("skipping_prev") val skippingPrev: Boolean = false,
+        @SerialName("skipping_next") val skippingNext: Boolean = false,
     )
 
     @Serializable
@@ -368,6 +478,7 @@ class SpotifyApiClient(
         val id: String = "",
         val name: String = "",
         val uri: String = "",
+        @SerialName("duration_ms") val durationMs: Long? = null,
         val artists: List<SpotifyArtistDto> = emptyList(),
     )
 
@@ -442,6 +553,8 @@ class SpotifyApiClient(
         const val MIN_LIMIT = 1
         const val MAX_LIMIT = 10
         const val MAX_TEXT_LENGTH = 48
+        const val MAX_DEVICE_NAME_LENGTH = 32
+        const val SAVED_CACHE_TTL_MS = 30_000L
 
         private val PLAYER_ROOT_SEGMENTS = listOf("me", "player")
         private val VALID_REPEAT_MODES = setOf("off", "context", "track")
