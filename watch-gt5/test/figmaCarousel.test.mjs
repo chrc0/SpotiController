@@ -23,15 +23,24 @@ function mountIndex(deps = {}, params = {}) {
         clonedData[key] = Array.isArray(val) ? val.slice() : val;
     }
     const swipeCalls = [];
+    const rotationCalls = [];
     const instance = {
         ...indexPage,
         data: { ...clonedData, ...params },
         _swipeCalls: swipeCalls,
+        _rotationCalls: rotationCalls,
         $element(id) {
             if (id === 'mainSwiper') {
                 return {
                     swipeTo(opts) {
                         swipeCalls.push(opts);
+                    }
+                };
+            }
+            if (id === 'crownSlider' || id === 'recentList' || id === 'albumsList') {
+                return {
+                    rotation(opts) {
+                        rotationCalls.push({ id, opts });
                     }
                 };
             }
@@ -576,4 +585,192 @@ test('index.hml and index.css implement 466x466 Figma 3-tab swiper without shuff
     assert.equal(css.toUpperCase().includes('#222923'), true, 'must use Figma elevated surface #222923');
     assert.equal(css.toUpperCase().includes('#1DB954'), true, 'must use Figma primary #1DB954');
     assert.equal(css.includes('rgba('), false, 'must not use rgba()');
+});
+
+test('Digital Crown focus: routes rotation({ focus: true }) to crownSlider, recentList, and albumsList and keeps crownSlider active during volume modal', async (t) => {
+    const hml = fs.readFileSync(path.join(mainAbilityDir, 'pages/index/index.hml'), 'utf8');
+    assert.equal(hml.includes('id="crownSlider"'), true, 'slider must have id="crownSlider"');
+    assert.equal(hml.includes('id="recentList"'), true, 'recent list must have id="recentList"');
+    assert.equal(hml.includes('id="albumsList"'), true, 'albums list must have id="albumsList"');
+    assert.equal(hml.includes('currentTab === 0 && !showVolumeModal'), false, 'crownSlider must remain mounted when volume modal is open');
+
+    const bridge = createFakeBridge((action) => {
+        if (action === 'GET_RECENT') {
+            return { ok: true, data: { items: [{ id: 'r1', name: 'Song', artist: 'Art', uri: 'spotify:track:r1' }] }, error: null };
+        }
+        if (action === 'GET_ALBUMS') {
+            return { ok: true, data: { items: [{ id: 'a1', name: 'Album', artist: 'Art', uri: 'spotify:album:a1' }], hasMore: false }, error: null };
+        }
+        return { ok: true, data: { isPlaying: true, track: 'T', artist: 'A', volume: 50 }, error: null };
+    });
+
+    const page = mountIndex({ t, p2pBridge: bridge, router: createFakeRouter(), pollIntervalMs: 50000 });
+    page.onShow();
+    await flushPromises();
+    assert.deepEqual(page._rotationCalls[page._rotationCalls.length - 1], {
+        id: 'crownSlider',
+        opts: { focus: true }
+    });
+
+    page.onTabChange({ index: 1 });
+    await flushPromises();
+    assert.deepEqual(page._rotationCalls[page._rotationCalls.length - 1], {
+        id: 'recentList',
+        opts: { focus: true }
+    });
+
+    page.onTabChange({ index: 2 });
+    await flushPromises();
+    assert.deepEqual(page._rotationCalls[page._rotationCalls.length - 1], {
+        id: 'albumsList',
+        opts: { focus: true }
+    });
+
+    page.onTabChange({ index: 0 });
+    assert.deepEqual(page._rotationCalls[page._rotationCalls.length - 1], {
+        id: 'crownSlider',
+        opts: { focus: true }
+    });
+});
+
+test('NowPlaying: onCrownVolumeChange ignores unchanged slider mount events and onVolumeUpTap/DownTap cancel pending crown debounce', async (t) => {
+    const bridge = createFakeBridge(() => ({
+        ok: true,
+        data: { isPlaying: true, track: 'T', artist: 'A', volume: 50, canPrev: true, canNext: true },
+        error: null
+    }));
+
+    const page = mountIndex({
+        t,
+        p2pBridge: bridge,
+        router: createFakeRouter(),
+        pollIntervalMs: 50000,
+        crownDebounceMs: 50
+    });
+    page.onShow();
+    await flushPromises();
+
+    // Unchanged value on mount/poll must not schedule CMD_VOLUME
+    page.onCrownVolumeChange({ value: 50 });
+    await new Promise((r) => setTimeout(r, 75));
+    assert.equal(bridge.calls.filter((c) => c.action === 'CMD_VOLUME').length, 0);
+
+    // Pending crown debounce cancelled when user taps modal + button
+    page.onCrownVolumeChange({ value: 35 });
+    page.onVolumeUpTap();
+    await new Promise((r) => setTimeout(r, 75));
+    const volCalls = bridge.calls.filter((c) => c.action === 'CMD_VOLUME');
+    assert.equal(volCalls.length, 1);
+    assert.deepEqual(volCalls[0].payload, { percent: 45 });
+    assert.equal(page.volume, 45);
+});
+
+test('Recentes: onRecentTrackTap clears stale durationMs, contextUri, and blank trackId before next GET_STATE', async (t) => {
+    const bridge = createFakeBridge((action) => {
+        if (action === 'GET_STATE') {
+            return {
+                ok: true,
+                data: {
+                    isPlaying: true,
+                    track: 'Old Album Song',
+                    artist: 'Artist',
+                    volume: 50,
+                    uri: 'spotify:track:old',
+                    trackId: 'old-id',
+                    contextUri: 'spotify:album:old-alb',
+                    progressMs: 120000,
+                    durationMs: 240000,
+                    isSaved: true
+                },
+                error: null
+            };
+        }
+        if (action === 'GET_RECENT') {
+            return {
+                ok: true,
+                data: {
+                    items: [
+                        { id: '', name: 'Standalone Track', artist: 'Solo', uri: 'spotify:track:new' }
+                    ]
+                },
+                error: null
+            };
+        }
+        return { ok: true, data: {}, error: null };
+    });
+
+    const page = mountIndex(
+        { t, p2pBridge: bridge, router: createFakeRouter(), pollIntervalMs: 50000 },
+        {
+            albumItems: [
+                { id: 'old-alb', name: 'Old Album', artist: 'Artist', uri: 'spotify:album:old-alb', rowKey: '0_old-alb', isActive: true }
+            ]
+        }
+    );
+    page.onShow();
+    await flushPromises();
+    assert.equal(page.durationMs, 240000);
+    assert.equal(page.contextUri, 'spotify:album:old-alb');
+    assert.equal(page.trackId, 'old-id');
+
+    page.onTabChange({ index: 1 });
+    await flushPromises();
+    page.onRecentTrackTap(0);
+    await flushPromises();
+
+    assert.equal(page.durationMs, 0, 'must clear previous track durationMs');
+    assert.equal(page.contextUri, '', 'must clear previous album contextUri');
+    assert.equal(page.trackId, '', 'must clear previous trackId when tapped item id is blank');
+    assert.equal(page.albumItems[0].isActive, false, 'must clear stale active album highlight');
+});
+
+test('NowPlaying: foreground command error restarts poll timer so 403 NOT_AUTHENTICATED banner stays visible for full poll interval', async (t) => {
+    const bridge = createFakeBridge((action) => {
+        if (action === 'GET_STATE') {
+            return {
+                ok: true,
+                data: {
+                    isPlaying: true,
+                    track: 'Song',
+                    artist: 'Artist',
+                    volume: 50,
+                    uri: 'spotify:track:s1',
+                    trackId: 's1',
+                    progressMs: 1000,
+                    durationMs: 60000,
+                    isSaved: false
+                },
+                error: null
+            };
+        }
+        if (action === 'CMD_TOGGLE_SAVED') {
+            return { ok: false, data: null, error: 'NOT_AUTHENTICATED' };
+        }
+        return { ok: true, data: {}, error: null };
+    });
+
+    const page = mountIndex({
+        t,
+        p2pBridge: bridge,
+        router: createFakeRouter(),
+        pollIntervalMs: 140
+    });
+    page.onShow();
+    await flushPromises();
+    assert.equal(page.hasError, false);
+
+    // Wait 95ms into the 140ms poll window, then fail CMD_TOGGLE_SAVED
+    await new Promise((r) => setTimeout(r, 95));
+    page.onToggleSavedTap();
+    await flushPromises();
+    assert.equal(page.hasError, true);
+    assert.equal(page.errorBanner, 'Conecte o Spotify no celular');
+
+    // 70ms later (165ms from onShow > 140ms, but < 140ms since error): banner must STILL be visible
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(page.hasError, true, 'error banner must not be wiped prematurely by unaligned poll');
+
+    // After full restarted 140ms window elapses, next poll clears banner cleanly
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(page.hasError, false);
 });

@@ -201,14 +201,10 @@ export default {
         } else if (this.currentTab === 2) {
             this.loadAlbums(null, false);
         }
+        this._syncCrownFocus();
+        this._restartPollTimer();
 
         const self = this;
-        this._pollTimer = setInterval(function () {
-            if (self._active && !self._destroyed) {
-                self.refreshState(true);
-            }
-        }, this._pollIntervalMs);
-
         this._clockTimer = setInterval(function () {
             if (self._active && !self._destroyed) {
                 self.clockText = formatClockHHMM(new Date());
@@ -265,6 +261,49 @@ export default {
         }
     },
 
+    _cancelCrownTimer() {
+        if (this._crownTimer !== null && this._crownTimer !== undefined) {
+            clearTimeout(this._crownTimer);
+            this._crownTimer = null;
+        }
+    },
+
+    _restartPollTimer() {
+        if (this._pollTimer !== null && this._pollTimer !== undefined) {
+            clearInterval(this._pollTimer);
+            this._pollTimer = null;
+        }
+        if (!this._active || this._destroyed) {
+            return;
+        }
+        const self = this;
+        this._pollTimer = setInterval(function () {
+            if (self._active && !self._destroyed) {
+                self.refreshState(true);
+            }
+        }, this._pollIntervalMs);
+    },
+
+    _syncCrownFocus() {
+        if (typeof this.$element !== 'function' || this._destroyed) {
+            return;
+        }
+        let targetId = 'crownSlider';
+        if (this.currentTab === 1) {
+            targetId = 'recentList';
+        } else if (this.currentTab === 2) {
+            targetId = 'albumsList';
+        }
+        try {
+            const el = this.$element(targetId);
+            if (el && typeof el.rotation === 'function') {
+                el.rotation({ focus: true });
+            }
+        } catch (_err) {
+            // Ignore Previewer/test DOM absence
+        }
+    },
+
     _switchToTab(targetIndex) {
         const nextIdx = clampTabIndex(targetIndex);
         this.currentTab = nextIdx;
@@ -278,6 +317,7 @@ export default {
                 // Ignore Previewer/test DOM absence
             }
         }
+        this._syncCrownFocus();
     },
 
     _syncDerivedLabels() {
@@ -295,9 +335,12 @@ export default {
         }
     },
 
-    _applyNowPlayingError(errorCode) {
+    _applyNowPlayingError(errorCode, resetPollWindow) {
         applyErrorBanner(this, errorCode);
         this.progressPercent = 0;
+        if (resetPollWindow === true) {
+            this._restartPollTimer();
+        }
     },
 
     _applyPlaybackState(data) {
@@ -378,7 +421,7 @@ export default {
             if (errCode === 'BUSY') {
                 return;
             }
-            self._applyNowPlayingError(errCode);
+            self._applyNowPlayingError(errCode, true);
         });
     },
 
@@ -438,13 +481,13 @@ export default {
             ? event.value
             : (event && typeof event.progress === 'number' ? event.progress : this.volume);
         const nextVol = clampVolume(raw);
+        if (nextVol === this.volume && (this._crownTimer === null || this._crownTimer === undefined)) {
+            return;
+        }
         this.volume = nextVol;
         this.volumeText = String(nextVol) + '%';
 
-        if (this._crownTimer !== null && this._crownTimer !== undefined) {
-            clearTimeout(this._crownTimer);
-            this._crownTimer = null;
-        }
+        this._cancelCrownTimer();
         const self = this;
         this._crownTimer = setTimeout(function () {
             self._crownTimer = null;
@@ -463,7 +506,7 @@ export default {
                 }
                 const errCode = res && res.error ? res.error : 'PHONE_DISCONNECTED';
                 if (errCode !== 'BUSY') {
-                    self._applyNowPlayingError(errCode);
+                    self._applyNowPlayingError(errCode, true);
                 }
             });
         }, this._crownDebounceMs);
@@ -471,13 +514,16 @@ export default {
 
     onOpenVolumeModal() {
         this.showVolumeModal = true;
+        this._syncCrownFocus();
     },
 
     onCloseVolumeModal() {
         this.showVolumeModal = false;
+        this._syncCrownFocus();
     },
 
     onVolumeDownTap() {
+        this._cancelCrownTimer();
         const self = this;
         const nextVol = clampVolume(this.volume - 10);
         this._sendControlCommand('CMD_VOLUME', { percent: nextVol }, function () {
@@ -486,6 +532,7 @@ export default {
     },
 
     onVolumeUpTap() {
+        this._cancelCrownTimer();
         const self = this;
         const nextVol = clampVolume(this.volume + 10);
         this._sendControlCommand('CMD_VOLUME', { percent: nextVol }, function () {
@@ -503,14 +550,20 @@ export default {
                 (this._recentLoadedForUri !== this.uri);
             if (stale) {
                 this.loadRecent(false);
+            } else {
+                this._syncCrownFocus();
             }
             return;
         }
         if (idx === 2) {
             if (!this._albumsLoadedOnce) {
                 this.loadAlbums(null, false);
+            } else {
+                this._syncCrownFocus();
             }
+            return;
         }
+        this._syncCrownFocus();
     },
 
     loadRecent(isBusyRetry) {
@@ -543,6 +596,9 @@ export default {
                 self._recentLoadedOnce = true;
                 self._recentLoadedAt = self._nowFn();
                 self._recentLoadedForUri = self.uri;
+                if (self.currentTab === 1) {
+                    self._syncCrownFocus();
+                }
                 return;
             }
             const errCode = res && res.error ? res.error : 'PHONE_DISCONNECTED';
@@ -590,11 +646,13 @@ export default {
                 const prevUri = self.uri;
                 self.uri = track.uri;
                 self.currentTrackUri = track.uri;
+                self.contextUri = '';
                 if (prevUri !== track.uri) {
                     self.isSaved = false;
-                }
-                if (track.id) {
-                    self.trackId = track.id;
+                    self.durationMs = 0;
+                    self.trackId = track.id ? String(track.id) : '';
+                } else if (track.id) {
+                    self.trackId = String(track.id);
                 }
                 if (track.name) {
                     self.track = track.name;
@@ -652,6 +710,9 @@ export default {
                 self.albumsHasMore = Boolean(res.data && res.data.hasMore);
                 self.albumsHasPrev = self.albumsPrevOffsets.length > 0 || self.albumsOffset > 0;
                 self._albumsLoadedOnce = true;
+                if (self.currentTab === 2) {
+                    self._syncCrownFocus();
+                }
                 return;
             }
             const errCode = res && res.error ? res.error : 'PHONE_DISCONNECTED';

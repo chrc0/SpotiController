@@ -16,7 +16,7 @@
 
     <text class="state-msg" if="{{ !loading && !hasError && isEmpty }}">Nenhuma faixa encontrada</text>
 
-    <list class="media-list" if="{{ !loading && !hasError && !isEmpty }}">
+    <list id="tracksList" class="media-list" if="{{ !loading && !hasError && !isEmpty }}">
         <list-item class="media-list-item" for="{{ items }}" tid="rowKey">
             <div class="pill-card" onclick="onTrackTap($idx)">
                 <text class="pill-title-active" if="{{ $item.isActive }}">{{ $item.name }}</text>

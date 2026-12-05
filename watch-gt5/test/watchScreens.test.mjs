@@ -18,9 +18,21 @@ function mountPage(pageDef, deps = {}, params = {}) {
         const val = pageDef.data[key];
         clonedData[key] = Array.isArray(val) ? val.slice() : val;
     }
+    const rotationCalls = [];
     const instance = {
         ...pageDef,
-        data: { ...clonedData, ...params }
+        data: { ...clonedData, ...params },
+        _rotationCalls: rotationCalls,
+        $element(id) {
+            if (id === 'tracksList' || id === 'crownSlider' || id === 'recentList' || id === 'albumsList') {
+                return {
+                    rotation(opts) {
+                        rotationCalls.push({ id, opts });
+                    }
+                };
+            }
+            return null;
+        }
     };
     for (const key of Object.keys(instance.data)) {
         Object.defineProperty(instance, key, {
@@ -119,6 +131,7 @@ test('all Watch GT 5 JS, HML, and CSS files obey Lite Wearable / JerryScript con
     const albumTracksHml = fs.readFileSync(path.join(mainAbilityDir, 'pages/albumTracks/albumTracks.hml'), 'utf8');
     const albumTracksCss = fs.readFileSync(path.join(mainAbilityDir, 'pages/albumTracks/albumTracks.css'), 'utf8');
     assert.equal(albumTracksHml.includes('tid="rowKey"'), true, 'albumTracks.hml must use tid="rowKey"');
+    assert.equal(albumTracksHml.includes('id="tracksList"'), true, 'albumTracks.hml must have id="tracksList"');
     assert.equal(albumTracksHml.includes('/common/icons/ic_back.png'), true, 'albumTracks.hml must render ic_back.png');
     assert.equal(albumTracksHml.includes('onswipe="onRootSwipe"'), true, 'albumTracks.hml must bind onRootSwipe');
     assert.equal(albumTracksCss.toUpperCase().includes('#080A0B'), true, 'albumTracks.css must use #080A0B');
@@ -171,6 +184,10 @@ test('albumTracks: highlights active track, plays selected track in album contex
     assert.equal(page.items[0].isActive, false);
     assert.equal(page.items[1].rowKey, '1_t2');
     assert.equal(page.items[1].isActive, true);
+    assert.deepEqual(page._rotationCalls[page._rotationCalls.length - 1], {
+        id: 'tracksList',
+        opts: { focus: true }
+    });
 
     // Non-right swipes do not exit
     page.onRootSwipe({ direction: 'left' });

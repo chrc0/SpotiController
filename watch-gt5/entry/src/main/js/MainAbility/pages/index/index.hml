@@ -1,7 +1,7 @@
 <stack class="watch-root">
     <swiper id="mainSwiper" class="carousel-swiper" index="{{ currentTab }}" loop="false" onchange="onTabChange">
         <stack class="slide-stack">
-            <slider class="crown-slider" min="0" max="100" value="{{ volume }}" onchange="onCrownVolumeChange" if="{{ currentTab === 0 && !showVolumeModal }}"></slider>
+            <slider id="crownSlider" class="crown-slider" min="0" max="100" value="{{ volume }}" onchange="onCrownVolumeChange" if="{{ currentTab === 0 }}"></slider>
             <progress class="volume-arc" type="arc" percent="{{ volume }}"></progress>
 
             <div class="now-playing-col">
@@ -69,7 +69,7 @@
 
             <text class="state-msg" if="{{ !recentLoading && !recentHasError && recentEmpty }}">Nenhuma música recente</text>
 
-            <list class="media-list" if="{{ !recentLoading && !recentHasError && !recentEmpty }}">
+            <list id="recentList" class="media-list" if="{{ !recentLoading && !recentHasError && !recentEmpty }}">
                 <list-item class="media-list-item" for="{{ recentItems }}" tid="rowKey">
                     <div class="pill-card" onclick="onRecentTrackTap($idx)">
                         <text class="pill-title-active" if="{{ $item.isActive }}">{{ $item.name }}</text>
@@ -94,7 +94,7 @@
 
             <text class="state-msg" if="{{ !albumsLoading && !albumsHasError && albumsEmpty }}">Nenhum álbum salvo</text>
 
-            <list class="media-list" if="{{ !albumsLoading && !albumsHasError && !albumsEmpty }}">
+            <list id="albumsList" class="media-list" if="{{ !albumsLoading && !albumsHasError && !albumsEmpty }}">
                 <list-item class="media-list-item" for="{{ albumItems }}" tid="rowKey">
                     <div class="pill-card" onclick="onAlbumTap($idx)">
                         <text class="pill-title-active" if="{{ $item.isActive }}">{{ $item.name }}</text>

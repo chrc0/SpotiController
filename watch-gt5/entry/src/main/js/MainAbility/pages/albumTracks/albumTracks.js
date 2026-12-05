@@ -73,6 +73,20 @@ export default {
         this._stopTimers();
     },
 
+    _syncCrownFocus() {
+        if (typeof this.$element !== 'function' || this._destroyed) {
+            return;
+        }
+        try {
+            const el = this.$element('tracksList');
+            if (el && typeof el.rotation === 'function') {
+                el.rotation({ focus: true });
+            }
+        } catch (_err) {
+            // Ignore Previewer/test DOM absence
+        }
+    },
+
     _stopTimers() {
         if (this._retryTimer !== null && this._retryTimer !== undefined) {
             clearTimeout(this._retryTimer);
@@ -120,6 +134,7 @@ export default {
                 self.isEmpty = self.items.length === 0;
                 self.hasMore = Boolean(res.data && res.data.hasMore);
                 self.hasPrev = self.prevOffsets.length > 0 || self.offset > 0;
+                self._syncCrownFocus();
                 return;
             }
             const errCode = res && res.error ? res.error : 'PHONE_DISCONNECTED';
