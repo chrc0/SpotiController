@@ -1,7 +1,7 @@
 <stack class="watch-root">
-    <swiper id="mainSwiper" class="carousel-swiper" index="{{ currentTab }}" indicator="false" loop="false" onchange="onTabChange">
+    <swiper id="mainSwiper" class="carousel-swiper" index="{{ currentTab }}" loop="false" onchange="onTabChange">
         <stack class="slide-stack">
-            <slider class="crown-slider" min="0" max="100" step="5" value="{{ volume }}" focusable="true" onchange="onCrownVolumeChange" if="{{ currentTab === 0 && !showVolumeModal }}"></slider>
+            <slider class="crown-slider" min="0" max="100" value="{{ volume }}" onchange="onCrownVolumeChange" if="{{ currentTab === 0 && !showVolumeModal }}"></slider>
             <progress class="volume-arc" type="arc" percent="{{ volume }}"></progress>
 
             <div class="now-playing-col">

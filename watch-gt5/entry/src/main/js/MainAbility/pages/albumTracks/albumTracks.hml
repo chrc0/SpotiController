@@ -1,32 +1,37 @@
-<div class="container">
-    <div class="header">
-        <input class="back-btn" type="button" value="< Álbuns" onclick="onBackTap" />
-        <text class="title">{{ headerTitle }}</text>
+<div class="tracks-root" onswipe="onRootSwipe">
+    <text class="clock-text">{{ clockText }}</text>
+
+    <div class="album-header" onclick="onBackTap">
+        <image class="back-icon" src="/common/icons/ic_back.png" />
+        <text class="album-title">{{ headerTitle }}</text>
     </div>
 
-    <text class="state-text" if="{{ loading }}">Carregando...</text>
+    <text class="state-msg" if="{{ loading }}">Carregando...</text>
 
-    <div class="error-box" if="{{ hasError }}">
-        <text class="error-text">{{ errorBanner }}</text>
-        <text class="error-hint" if="{{ errorHint !== '' }}">{{ errorHint }}</text>
-        <input class="retry-btn" type="button" value="Tentar novamente" onclick="onRetryTap" />
+    <div class="list-error-box" if="{{ hasError }}">
+        <text class="list-error-text">{{ errorBanner }}</text>
+        <text class="list-error-hint" if="{{ errorHint !== '' }}">{{ errorHint }}</text>
+        <input class="retry-pill-btn" type="button" value="Tentar novamente" onclick="onRetryTap" />
     </div>
 
-    <text class="state-text" if="{{ !loading && !hasError && isEmpty }}">Nenhuma faixa encontrada</text>
+    <text class="state-msg" if="{{ !loading && !hasError && isEmpty }}">Nenhuma faixa encontrada</text>
 
-    <list class="track-list" if="{{ !loading && !hasError && !isEmpty }}">
-        <list-item class="track-list-item" for="{{ items }}" tid="id">
-            <div class="row-card" onclick="onTrackTap($idx)">
-                <text class="item-title">{{ $item.name }}</text>
-                <text class="item-subtitle">{{ $item.artist }}</text>
+    <list class="media-list" if="{{ !loading && !hasError && !isEmpty }}">
+        <list-item class="media-list-item" for="{{ items }}" tid="rowKey">
+            <div class="pill-card" onclick="onTrackTap($idx)">
+                <text class="pill-title-active" if="{{ $item.isActive }}">{{ $item.name }}</text>
+                <text class="pill-title" else>{{ $item.name }}</text>
+                <text class="pill-sub-active" if="{{ $item.isActive }}">{{ $item.artist }}</text>
+                <text class="pill-sub" else>{{ $item.artist }}</text>
+            </div>
+        </list-item>
+        <list-item class="pager-list-item" if="{{ hasPrev || hasMore }}">
+            <div class="inline-pager-row">
+                <input class="pager-pill" type="button" value="< Ant" onclick="onPrevPageTap" if="{{ hasPrev }}" />
+                <input class="pager-pill-disabled" type="button" value="< Ant" else />
+                <input class="pager-pill-right" type="button" value="Mais >" onclick="onNextPageTap" if="{{ hasMore }}" />
+                <input class="pager-pill-right-disabled" type="button" value="Mais >" else />
             </div>
         </list-item>
     </list>
-
-    <div class="pager-row" if="{{ !loading && !hasError }}">
-        <input class="page-btn" type="button" value="< Ant" onclick="onPrevPageTap" if="{{ hasPrev }}" />
-        <input class="page-btn-disabled" type="button" value="< Ant" else />
-        <input class="page-btn-right" type="button" value="Prox >" onclick="onNextPageTap" if="{{ hasMore }}" />
-        <input class="page-btn-right-disabled" type="button" value="Prox >" else />
-    </div>
 </div>
