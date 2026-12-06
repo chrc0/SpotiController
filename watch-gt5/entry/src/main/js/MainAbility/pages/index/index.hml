@@ -1,34 +1,139 @@
-<div class="container">
-    <text class="brand">SPOTIFY</text>
+<stack class="watch-root">
+    <swiper id="mainSwiper" class="carousel-swiper" index="{{ currentTab }}" loop="false" onchange="onTabChange">
+        <stack class="slide-stack">
+            <slider id="crownSlider" class="crown-slider" min="0" max="100" value="{{ volume }}" onchange="onCrownVolumeChange" if="{{ currentTab === 0 }}"></slider>
+            <progress class="volume-arc" type="arc" percent="{{ volume }}"></progress>
 
-    <div class="error-box" if="{{ hasError }}">
-        <text class="error-text">{{ errorBanner }}</text>
-        <text class="error-hint" if="{{ errorHint !== '' }}">{{ errorHint }}</text>
+            <div class="now-playing-col">
+                <text class="clock-text">{{ clockText }}</text>
+
+                <div class="meta-block" if="{{ !hasError }}">
+                    <text class="track-title">{{ track }}</text>
+                    <text class="track-artist">{{ artist }}</text>
+                </div>
+
+                <div class="meta-block" else>
+                    <text class="error-headline">{{ errorBanner }}</text>
+                    <text class="error-subtext" if="{{ errorHint !== '' }}">{{ errorHint }}</text>
+                </div>
+
+                <div class="transport-row">
+                    <div class="icon-hit" onclick="onPrevTap">
+                        <image class="skip-icon" src="/common/icons/ic_prev.png" if="{{ canPrev && !hasError }}" />
+                        <image class="skip-icon" src="/common/icons/ic_prev_disabled.png" else />
+                    </div>
+
+                    <stack class="play-ring-stack" onclick="onPlayPauseTap">
+                        <div class="pause-disc" if="{{ isPlaying && !hasError }}">
+                            <image class="pause-bars-icon" src="/common/icons/ic_pause_bars.png" />
+                        </div>
+                        <progress class="track-arc" type="arc" percent="{{ progressPercent }}" if="{{ isPlaying && !hasError }}"></progress>
+                        <image class="play-circle-icon" src="/common/icons/ic_play_circle.png" if="{{ !isPlaying || hasError }}" />
+                    </stack>
+
+                    <div class="icon-hit" onclick="onNextTap">
+                        <image class="skip-icon" src="/common/icons/ic_next.png" if="{{ canNext && !hasError }}" />
+                        <image class="skip-icon" src="/common/icons/ic_next_disabled.png" else />
+                    </div>
+                </div>
+
+                <div class="bottom-bar">
+                    <div class="bottom-hit" onclick="onToggleSavedTap">
+                        <image class="saved-icon" src="/common/icons/ic_saved_on.png" if="{{ isSaved }}" />
+                        <image class="saved-icon" src="/common/icons/ic_saved_off.png" else />
+                    </div>
+
+                    <div class="status-pill" if="{{ hasError }}" onclick="onStatusPillTap">
+                        <div class="status-dot"></div>
+                        <text class="status-pill-text">Desconectado</text>
+                    </div>
+                    <image class="spotify-logo" src="/common/icons/ic_spotify.png" else />
+
+                    <div class="bottom-hit" onclick="onOpenVolumeModal">
+                        <image class="device-vol-icon" src="/common/icons/ic_device_vol.png" />
+                    </div>
+                </div>
+            </div>
+        </stack>
+
+        <div class="list-slide">
+            <text class="clock-text">{{ clockText }}</text>
+            <text class="section-header">Recentes</text>
+
+            <text class="state-msg" if="{{ recentLoading }}">Carregando...</text>
+
+            <div class="list-error-box" if="{{ recentHasError }}">
+                <text class="list-error-text">{{ recentErrorBanner }}</text>
+                <input class="retry-pill-btn" type="button" value="Tentar novamente" onclick="onRecentRetryTap" />
+            </div>
+
+            <text class="state-msg" if="{{ !recentLoading && !recentHasError && recentEmpty }}">Nenhuma música recente</text>
+
+            <list id="recentList" class="media-list" if="{{ !recentLoading && !recentHasError && !recentEmpty }}">
+                <list-item class="media-list-item" for="{{ recentItems }}" tid="rowKey">
+                    <div class="pill-card" onclick="onRecentTrackTap($idx)">
+                        <text class="pill-title-active" if="{{ $item.isActive }}">{{ $item.name }}</text>
+                        <text class="pill-title" else>{{ $item.name }}</text>
+                        <text class="pill-sub-active" if="{{ $item.isActive }}">{{ $item.artist }}</text>
+                        <text class="pill-sub" else>{{ $item.artist }}</text>
+                    </div>
+                </list-item>
+            </list>
+        </div>
+
+        <div class="list-slide">
+            <text class="clock-text">{{ clockText }}</text>
+            <text class="section-header">Álbuns</text>
+
+            <text class="state-msg" if="{{ albumsLoading }}">Carregando...</text>
+
+            <div class="list-error-box" if="{{ albumsHasError }}">
+                <text class="list-error-text">{{ albumsErrorBanner }}</text>
+                <input class="retry-pill-btn" type="button" value="Tentar novamente" onclick="onAlbumsRetryTap" />
+            </div>
+
+            <text class="state-msg" if="{{ !albumsLoading && !albumsHasError && albumsEmpty }}">Nenhum álbum salvo</text>
+
+            <list id="albumsList" class="media-list" if="{{ !albumsLoading && !albumsHasError && !albumsEmpty }}">
+                <list-item class="media-list-item" for="{{ albumItems }}" tid="rowKey">
+                    <div class="pill-card" onclick="onAlbumTap($idx)">
+                        <text class="pill-title-active" if="{{ $item.isActive }}">{{ $item.name }}</text>
+                        <text class="pill-title" else>{{ $item.name }}</text>
+                        <text class="pill-sub-active" if="{{ $item.isActive }}">{{ $item.artist }}</text>
+                        <text class="pill-sub" else>{{ $item.artist }}</text>
+                    </div>
+                </list-item>
+                <list-item class="pager-list-item" if="{{ albumsHasPrev || albumsHasMore }}">
+                    <div class="inline-pager-row">
+                        <input class="pager-pill" type="button" value="< Ant" onclick="onAlbumsPrevPageTap" if="{{ albumsHasPrev }}" />
+                        <input class="pager-pill-disabled" type="button" value="< Ant" else />
+                        <input class="pager-pill-right" type="button" value="Mais >" onclick="onAlbumsNextPageTap" if="{{ albumsHasMore }}" />
+                        <input class="pager-pill-right-disabled" type="button" value="Mais >" else />
+                    </div>
+                </list-item>
+            </list>
+        </div>
+    </swiper>
+
+    <div class="dots-row">
+        <div class="dot-active" if="{{ currentTab === 0 }}"></div>
+        <div class="dot" else></div>
+        <div class="dot-active-mid" if="{{ currentTab === 1 }}"></div>
+        <div class="dot-mid" else></div>
+        <div class="dot-active-right" if="{{ currentTab === 2 }}"></div>
+        <div class="dot-right" else></div>
     </div>
 
-    <div class="track-box" if="{{ !hasError }}">
-        <text class="track-title">{{ track }}</text>
-        <text class="track-artist">{{ artist }}</text>
+    <div class="modal-backdrop" if="{{ showVolumeModal }}">
+        <div class="modal-card">
+            <text class="modal-device">{{ deviceLabel }}</text>
+            <text class="modal-vol-value">{{ volumeText }}</text>
+            <progress class="modal-vol-bar" type="horizontal" percent="{{ volume }}"></progress>
+            <div class="modal-btn-row">
+                <input class="modal-step-btn" type="button" value="-" onclick="onVolumeDownTap" />
+                <input class="modal-close-btn" type="button" value="Fechar" onclick="onCloseVolumeModal" />
+                <input class="modal-step-btn" type="button" value="+" onclick="onVolumeUpTap" />
+            </div>
+        </div>
     </div>
-
-    <div class="transport-row">
-        <input class="transport-btn" type="button" value="<<" onclick="onPrevTap" />
-        <input class="play-btn" type="button" value="{{ playLabel }}" onclick="onPlayPauseTap" />
-        <input class="transport-btn" type="button" value=">>" onclick="onNextTap" />
-    </div>
-
-    <div class="controls-row">
-        <input class="small-btn" type="button" value="-" onclick="onVolumeDownTap" />
-        <text class="vol-label">{{ volumeText }}</text>
-        <input class="small-btn" type="button" value="+" onclick="onVolumeUpTap" />
-        <input class="toggle-btn-active" type="button" value="SHF" onclick="onShuffleTap" if="{{ shuffle }}" />
-        <input class="toggle-btn" type="button" value="SHF" onclick="onShuffleTap" else />
-        <input class="repeat-btn-active" type="button" value="{{ repeatLabel }}" onclick="onRepeatTap" if="{{ repeat !== 'off' }}" />
-        <input class="repeat-btn" type="button" value="{{ repeatLabel }}" onclick="onRepeatTap" else />
-    </div>
-
-    <div class="nav-row">
-        <input class="nav-btn" type="button" value="Recentes" onclick="onRecentTap" />
-        <input class="nav-btn-right" type="button" value="Álbuns" onclick="onAlbumsTap" />
-    </div>
-</div>
+</stack>

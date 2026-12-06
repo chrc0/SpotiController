@@ -29,7 +29,10 @@ import java.nio.charset.StandardCharsets
 class P2pProtocol(
     private val backend: SpotifyControllerBackend,
 ) {
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
     fun handleRequest(rawJson: String): String {
         if (rawJson.trim() == ACTION_PING) {
@@ -82,6 +85,17 @@ class P2pProtocol(
                 val mode = payload.requireNonBlankString("mode")
                     ?: return encodeError(requestId, ERROR_BAD_REQUEST)
                 mapEmptyResult(requestId, backend.setRepeat(mode))
+            }
+            ACTION_CMD_TOGGLE_SAVED -> {
+                val trackId = payload.requireNonBlankString("trackId")
+                    ?: return encodeError(requestId, ERROR_BAD_REQUEST)
+                val save = payload.requireBoolean("save")
+                    ?: return encodeError(requestId, ERROR_BAD_REQUEST)
+                mapResult(requestId, backend.setTrackSaved(trackId, save)) { isSaved ->
+                    buildJsonObject {
+                        put("isSaved", isSaved)
+                    }
+                }
             }
             ACTION_GET_RECENT -> {
                 val limit = payload.optionalInt("limit", SpotifyApiClient.DEFAULT_LIMIT)
@@ -264,6 +278,7 @@ class P2pProtocol(
         const val ACTION_CMD_VOLUME = "CMD_VOLUME"
         const val ACTION_CMD_SHUFFLE = "CMD_SHUFFLE"
         const val ACTION_CMD_REPEAT = "CMD_REPEAT"
+        const val ACTION_CMD_TOGGLE_SAVED = "CMD_TOGGLE_SAVED"
         const val ACTION_GET_RECENT = "GET_RECENT"
         const val ACTION_GET_ALBUMS = "GET_ALBUMS"
         const val ACTION_GET_ALBUM_TRACKS = "GET_ALBUM_TRACKS"

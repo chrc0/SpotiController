@@ -7,15 +7,20 @@ import {
     resolveTappedItem,
     rewindPageOffset
 } from '../../common/pageHelpers.js';
+import { formatClockHHMM, decorateMediaItems } from '../../common/uiStateHelpers.js';
+
+const DEFAULT_CLOCK_INTERVAL_MS = 15000;
 
 export default {
     data: {
+        clockText: '00:00',
         title: 'Faixas',
         headerTitle: 'Faixas',
         albumId: '',
         albumUri: '',
         albumName: '',
         albumsOffset: 0,
+        currentTrackUri: '',
         offset: 0,
         prevOffsets: [],
         items: [],
@@ -33,25 +38,63 @@ export default {
         const options = deps || {};
         this._destroyed = false;
         this._retryTimer = null;
+        this._clockTimer = null;
         this._bridge = options.p2pBridge || p2pBridge;
         this._nav = resolveNavigator(options);
         this.offset = typeof this.offset === 'number' && this.offset >= 0 ? this.offset : 0;
         this.albumsOffset = typeof this.albumsOffset === 'number' && this.albumsOffset >= 0 ? this.albumsOffset : 0;
+        this.currentTrackUri = this.currentTrackUri ? String(this.currentTrackUri) : '';
         this.headerTitle = this.albumName ? String(this.albumName) : this.title;
+        this.clockText = formatClockHHMM(new Date());
         this.prevOffsets = [];
     },
 
     onShow() {
         this._destroyed = false;
+        this._stopTimers();
         this.headerTitle = this.albumName ? String(this.albumName) : this.title;
+        this.clockText = formatClockHHMM(new Date());
         this.loadTracks();
+
+        const self = this;
+        this._clockTimer = setInterval(function () {
+            if (!self._destroyed) {
+                self.clockText = formatClockHHMM(new Date());
+            }
+        }, DEFAULT_CLOCK_INTERVAL_MS);
+    },
+
+    onHide() {
+        this._stopTimers();
     },
 
     onDestroy() {
         this._destroyed = true;
+        this._stopTimers();
+    },
+
+    _syncCrownFocus() {
+        if (typeof this.$element !== 'function' || this._destroyed) {
+            return;
+        }
+        try {
+            const el = this.$element('tracksList');
+            if (el && typeof el.rotation === 'function') {
+                el.rotation({ focus: true });
+            }
+        } catch (_err) {
+            // Ignore Previewer/test DOM absence
+        }
+    },
+
+    _stopTimers() {
         if (this._retryTimer !== null && this._retryTimer !== undefined) {
             clearTimeout(this._retryTimer);
             this._retryTimer = null;
+        }
+        if (this._clockTimer !== null && this._clockTimer !== undefined) {
+            clearInterval(this._clockTimer);
+            this._clockTimer = null;
         }
     },
 
@@ -60,14 +103,13 @@ export default {
         if (this.inFlight || !this._bridge || this._destroyed) {
             return;
         }
+        if (!this.albumId) {
+            applyErrorBanner(this, 'BAD_REQUEST');
+            return;
+        }
         if (this._retryTimer !== null && this._retryTimer !== undefined) {
             clearTimeout(this._retryTimer);
             this._retryTimer = null;
-        }
-        if (!this.albumId) {
-            this.items = [];
-            this.isEmpty = true;
-            return;
         }
         const self = this;
         self.loading = true;
@@ -87,12 +129,12 @@ export default {
             if (res && res.ok) {
                 self.loading = false;
                 self.inFlight = false;
-                const data = res.data || {};
-                const list = Array.isArray(data.items) ? data.items : [];
-                self.items = list;
-                self.hasMore = data.hasMore === true;
+                const list = res.data && Array.isArray(res.data.items) ? res.data.items : [];
+                self.items = decorateMediaItems(list, self.currentTrackUri);
+                self.isEmpty = self.items.length === 0;
+                self.hasMore = Boolean(res.data && res.data.hasMore);
                 self.hasPrev = self.prevOffsets.length > 0 || self.offset > 0;
-                self.isEmpty = list.length === 0;
+                self._syncCrownFocus();
                 return;
             }
             const errCode = res && res.error ? res.error : 'PHONE_DISCONNECTED';
@@ -108,7 +150,11 @@ export default {
             }
             self.loading = false;
             self.inFlight = false;
-            if (rollbackState && typeof rollbackState.offset === 'number' && Array.isArray(rollbackState.prevOffsets)) {
+            if (
+                rollbackState &&
+                typeof rollbackState.offset === 'number' &&
+                Array.isArray(rollbackState.prevOffsets)
+            ) {
                 self.offset = rollbackState.offset;
                 self.prevOffsets = rollbackState.prevOffsets;
                 self.hasPrev = self.prevOffsets.length > 0 || self.offset > 0;
@@ -162,8 +208,12 @@ export default {
                 return;
             }
             if (res && res.ok) {
+                self.currentTrackUri = track.uri;
                 if (self._nav) {
-                    self._nav.goIndex();
+                    self._nav.goIndex({
+                        initialTab: 0,
+                        currentTrackUri: track.uri
+                    });
                 }
                 return;
             }
@@ -178,9 +228,23 @@ export default {
         this.loadTracks();
     },
 
-    onBackTap() {
+    _returnToAlbumsTab() {
         if (this._nav) {
-            this._nav.goAlbums(this.albumsOffset);
+            this._nav.goIndex({
+                initialTab: 2,
+                albumsOffset: this.albumsOffset,
+                currentTrackUri: this.currentTrackUri || ''
+            });
+        }
+    },
+
+    onBackTap() {
+        this._returnToAlbumsTab();
+    },
+
+    onRootSwipe(event) {
+        if (event && event.direction === 'right') {
+            this._returnToAlbumsTab();
         }
     }
 };

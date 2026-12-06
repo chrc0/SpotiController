@@ -25,26 +25,13 @@
         "icon": "$media:icon",
         "description": "$string:MainAbility_desc",
         "label": "$string:MainAbility_label",
-        "type": "page",
-        "visible": true,
-        "skills": [
-          {
-            "actions": [
-              "action.system.home"
-            ],
-            "entities": [
-              "entity.system.home"
-            ]
-          }
-        ]
+        "type": "page"
       }
     ],
     "js": [
       {
         "pages": [
           "pages/index/index",
-          "pages/recent/recent",
-          "pages/albums/albums",
           "pages/albumTracks/albumTracks"
         ],
         "name": ".MainAbility"

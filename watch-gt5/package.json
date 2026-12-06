@@ -1,6 +1,5 @@
 {
   "name": "spoticontroller-watch",
-  "version": "1.0.0",
-  "private": true,
-  "type": "module"
+  "version": "1.0.1",
+  "private": true
 }

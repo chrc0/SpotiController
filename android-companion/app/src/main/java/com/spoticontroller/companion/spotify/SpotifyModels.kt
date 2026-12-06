@@ -32,6 +32,14 @@ data class CompactPlayback(
     val shuffle: Boolean,
     val repeat: String,
     val uri: String? = null,
+    val trackId: String? = null,
+    val contextUri: String? = null,
+    val progressMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val isSaved: Boolean = false,
+    val deviceName: String = "",
+    val canPrev: Boolean = true,
+    val canNext: Boolean = true,
 )
 
 /**

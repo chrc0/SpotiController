@@ -18,25 +18,40 @@ import org.junit.Before
 import org.junit.Test
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 class SpotifyApiClientTest {
 
     private lateinit var server: MockWebServer
     private lateinit var tokenProvider: FakeAccessTokenProvider
+    private lateinit var fakeClock: AtomicLong
     private lateinit var client: SpotifyApiClient
+    private lateinit var savedCheckClient: SpotifyApiClient
 
     @Before
     fun setUp() {
         server = MockWebServer()
         server.start()
         tokenProvider = FakeAccessTokenProvider()
+        fakeClock = AtomicLong(1_700_000_000_000L)
+        val okHttp = OkHttpClient.Builder()
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(2, TimeUnit.SECONDS)
+            .build()
+        val baseUrl = server.url("/v1").toString().trimEnd('/')
         client = SpotifyApiClient(
             tokenProvider = tokenProvider,
-            httpClient = OkHttpClient.Builder()
-                .connectTimeout(2, TimeUnit.SECONDS)
-                .readTimeout(2, TimeUnit.SECONDS)
-                .build(),
-            baseUrl = server.url("/v1").toString().trimEnd('/'),
+            httpClient = okHttp,
+            baseUrl = baseUrl,
+            checkSavedTracks = false,
+            clock = { fakeClock.get() },
+        )
+        savedCheckClient = SpotifyApiClient(
+            tokenProvider = tokenProvider,
+            httpClient = okHttp,
+            baseUrl = baseUrl,
+            checkSavedTracks = true,
+            clock = { fakeClock.get() },
         )
     }
 
@@ -452,6 +467,180 @@ class SpotifyApiClientTest {
         assertEquals(ApiResult.Failure(ApiError.NotAuthenticated), authResult)
         assertEquals(2, tokenProvider.refreshCalls)
         assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `getCurrentPlayback maps progressMs, durationMs, trackId, contextUri, deviceName, canPrev, canNext, and caches isSaved for 30s`() {
+        val playerBody = """
+            {
+              "is_playing": true,
+              "progress_ms": 42000,
+              "shuffle_state": false,
+              "repeat_state": "off",
+              "context": {
+                "uri": "spotify:album:alb-1"
+              },
+              "device": {
+                "name": "Galaxy A56",
+                "volume_percent": 75
+              },
+              "actions": {
+                "disallows": {
+                  "skipping_prev": true,
+                  "skipping_next": false
+                }
+              },
+              "item": {
+                "id": "trk-9",
+                "name": "Track Nine",
+                "uri": "spotify:track:trk-9",
+                "duration_ms": 180000,
+                "artists": [{"name": "Artist Nine"}]
+              }
+            }
+        """.trimIndent()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(playerBody))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[true]"))
+
+        val firstResult = savedCheckClient.getCurrentPlayback()
+        assertTrue(firstResult is ApiResult.Success)
+        val first = (firstResult as ApiResult.Success).value
+        assertEquals("trk-9", first.trackId)
+        assertEquals("spotify:album:alb-1", first.contextUri)
+        assertEquals(42000L, first.progressMs)
+        assertEquals(180000L, first.durationMs)
+        assertTrue(first.isSaved)
+        assertEquals("Galaxy A56", first.deviceName)
+        assertFalse(first.canPrev)
+        assertTrue(first.canNext)
+
+        val playerReq1 = server.takeRequest()
+        assertEquals("/v1/me/player", playerReq1.path)
+        val containsReq1 = server.takeRequest()
+        assertEquals("GET", containsReq1.method)
+        assertEquals("/v1/me/tracks/contains?ids=trk-9", containsReq1.path)
+
+        // Within 30s TTL: uses cached isSaved without calling /contains again
+        fakeClock.addAndGet(10_000L)
+        server.enqueue(MockResponse().setResponseCode(200).setBody(playerBody))
+
+        val secondResult = savedCheckClient.getCurrentPlayback()
+        assertTrue(secondResult is ApiResult.Success)
+        assertTrue((secondResult as ApiResult.Success).value.isSaved)
+        assertEquals(3, server.requestCount)
+        server.takeRequest()
+
+        // After 30s TTL: refreshes /contains
+        fakeClock.addAndGet(25_000L)
+        server.enqueue(MockResponse().setResponseCode(200).setBody(playerBody))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[false]"))
+
+        val thirdResult = savedCheckClient.getCurrentPlayback()
+        assertTrue(thirdResult is ApiResult.Success)
+        assertFalse((thirdResult as ApiResult.Success).value.isSaved)
+        assertEquals(5, server.requestCount)
+    }
+
+    @Test
+    fun `getCurrentPlayback degrades 403 on contains to isSaved false and skips contains when item id is blank`() {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "is_playing": true,
+                  "progress_ms": 5000,
+                  "item": {
+                    "id": "trk-403",
+                    "name": "Track Forbidden",
+                    "uri": "spotify:track:trk-403",
+                    "duration_ms": 120000,
+                    "artists": [{"name": "Artist"}]
+                  }
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(403)
+                .setBody("""{"error":{"status":403,"message":"Insufficient client scope"}}""")
+        )
+
+        val forbiddenContains = savedCheckClient.getCurrentPlayback()
+        assertTrue(forbiddenContains is ApiResult.Success)
+        assertFalse((forbiddenContains as ApiResult.Success).value.isSaved)
+        assertEquals(2, server.requestCount)
+        server.takeRequest()
+        server.takeRequest()
+
+        // Null item (e.g. ad/podcast/idle): skips /contains and clamps progress/duration to 0
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "is_playing": false,
+                  "progress_ms": null,
+                  "item": null
+                }
+                """.trimIndent()
+            )
+        )
+
+        val nullItemResult = savedCheckClient.getCurrentPlayback()
+        assertTrue(nullItemResult is ApiResult.Success)
+        val nullPlayback = (nullItemResult as ApiResult.Success).value
+        assertNull(nullPlayback.trackId)
+        assertEquals(0L, nullPlayback.progressMs)
+        assertEquals(0L, nullPlayback.durationMs)
+        assertFalse(nullPlayback.isSaved)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun `setTrackSaved sends PUT or DELETE to me tracks, updates cache, and maps 403 to NotAuthenticated`() {
+        server.enqueue(MockResponse().setResponseCode(200))
+        val saveRes = savedCheckClient.setTrackSaved("trk-9", saved = true)
+        assertEquals(ApiResult.Success(true), saveRes)
+        val putReq = server.takeRequest()
+        assertEquals("PUT", putReq.method)
+        assertEquals("/v1/me/tracks?ids=trk-9", putReq.path)
+
+        // Subsequent getCurrentPlayback uses updated cache without /contains network call
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "is_playing": true,
+                  "item": {
+                    "id": "trk-9",
+                    "name": "Track Nine",
+                    "uri": "spotify:track:trk-9",
+                    "duration_ms": 180000,
+                    "artists": [{"name": "Artist Nine"}]
+                  }
+                }
+                """.trimIndent()
+            )
+        )
+        val cachedState = savedCheckClient.getCurrentPlayback()
+        assertTrue((cachedState as ApiResult.Success).value.isSaved)
+        assertEquals(2, server.requestCount)
+        server.takeRequest()
+
+        server.enqueue(MockResponse().setResponseCode(200))
+        val unsaveRes = savedCheckClient.setTrackSaved("trk-9", saved = false)
+        assertEquals(ApiResult.Success(false), unsaveRes)
+        val delReq = server.takeRequest()
+        assertEquals("DELETE", delReq.method)
+        assertEquals("/v1/me/tracks?ids=trk-9", delReq.path)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(403)
+                .setBody("""{"error":{"status":403,"message":"Insufficient client scope"}}""")
+        )
+        val forbiddenRes = savedCheckClient.setTrackSaved("trk-9", saved = true)
+        assertEquals(ApiResult.Failure(ApiError.NotAuthenticated), forbiddenRes)
     }
 
     private class FakeAccessTokenProvider : AccessTokenProvider {

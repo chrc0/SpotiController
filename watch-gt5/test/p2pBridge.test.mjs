@@ -79,10 +79,12 @@ function createFakeNativeWearEngine(options = {}) {
 test('all Watch GT 5 JS files under MainAbility are JerryScript-safe', () => {
     const filesToCheck = [
         'common/p2pBridge.js',
+        'common/uiStateHelpers.js',
+        'common/navigation.js',
+        'common/errorBanner.js',
+        'common/pageHelpers.js',
         'app.js',
         'pages/index/index.js',
-        'pages/recent/recent.js',
-        'pages/albums/albums.js',
         'pages/albumTracks/albumTracks.js'
     ];
     for (const rel of filesToCheck) {
@@ -97,23 +99,16 @@ test('all Watch GT 5 JS files under MainAbility are JerryScript-safe', () => {
     }
 });
 
-test('config.json registers all 4 Watch GT 5 pages and launcher skills', () => {
+test('config.json registers 2 Watch GT 5 pages and omits LiteOS-unsupported skills/visible', () => {
     const cfg = JSON.parse(fs.readFileSync(configJsonPath, 'utf8'));
     assert.deepEqual(cfg.module.js[0].pages, [
         'pages/index/index',
-        'pages/recent/recent',
-        'pages/albums/albums',
         'pages/albumTracks/albumTracks'
     ]);
     const mainAbility = cfg.module.abilities.find((a) => a.name === '.MainAbility');
     assert.ok(mainAbility, '.MainAbility must exist');
-    assert.equal(mainAbility.visible, true);
-    assert.deepEqual(mainAbility.skills, [
-        {
-            actions: ['action.system.home'],
-            entities: ['entity.system.home']
-        }
-    ]);
+    assert.equal(mainAbility.visible, undefined);
+    assert.equal(mainAbility.skills, undefined);
 });
 
 test('exports shared p2pBridge singleton with 5000ms default timeout', () => {
@@ -406,7 +401,7 @@ test('requireNative requests system.router and system.wearengine without @ prefi
         };
 
         const nav = createNavigator();
-        assert.equal(nav.goRecent(), true);
+        assert.equal(nav.goIndex({ initialTab: 1 }), true);
         assert.deepEqual(requested, ['system.router']);
 
         requested.length = 0;

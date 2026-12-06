@@ -8,6 +8,7 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -28,6 +29,7 @@ class P2pProtocolTest {
     private lateinit var tokenProvider: MutableTokenProvider
     private lateinit var apiClient: SpotifyApiClient
     private lateinit var protocol: P2pProtocol
+    private lateinit var savedProtocol: P2pProtocol
     private val json = Json { ignoreUnknownKeys = true }
 
     @Before
@@ -35,15 +37,26 @@ class P2pProtocolTest {
         server = MockWebServer()
         server.start()
         tokenProvider = MutableTokenProvider()
+        val okHttp = OkHttpClient.Builder()
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(2, TimeUnit.SECONDS)
+            .build()
+        val baseUrl = server.url("/v1").toString().trimEnd('/')
         apiClient = SpotifyApiClient(
             tokenProvider = tokenProvider,
-            httpClient = OkHttpClient.Builder()
-                .connectTimeout(2, TimeUnit.SECONDS)
-                .readTimeout(2, TimeUnit.SECONDS)
-                .build(),
-            baseUrl = server.url("/v1").toString().trimEnd('/'),
+            httpClient = okHttp,
+            baseUrl = baseUrl,
+            checkSavedTracks = false,
         )
         protocol = P2pProtocol(apiClient)
+        savedProtocol = P2pProtocol(
+            SpotifyApiClient(
+                tokenProvider = tokenProvider,
+                httpClient = okHttp,
+                baseUrl = baseUrl,
+                checkSavedTracks = true,
+            )
+        )
     }
 
     @After
@@ -360,6 +373,108 @@ class P2pProtocolTest {
         assertTrue("Expected non-empty trimmed list", items.isNotEmpty())
         assertTrue("Expected trailing items trimmed from 10", items.size < 10)
         assertEquals("$longIdPrefix-1", items[0].jsonObject["id"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `GET_STATE serializes extended CompactPlayback fields under 4096 UTF-8 bytes`() {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "is_playing": true,
+                  "progress_ms": 64000,
+                  "shuffle_state": false,
+                  "repeat_state": "context",
+                  "context": { "uri": "spotify:album:alb-77" },
+                  "device": { "name": "Galaxy A56", "volume_percent": 65 },
+                  "actions": { "disallows": { "skipping_prev": false, "skipping_next": true } },
+                  "item": {
+                    "id": "trk-77",
+                    "name": "Money",
+                    "uri": "spotify:track:trk-77",
+                    "duration_ms": 382000,
+                    "artists": [{ "name": "Pink Floyd" }]
+                  }
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[true]"))
+
+        val raw = savedProtocol.handleRequest("""{"id":"s-ext","action":"GET_STATE"}""")
+        val byteLen = raw.toByteArray(StandardCharsets.UTF_8).size
+        assertTrue("Expected < 4096 bytes, got $byteLen", byteLen < 4096)
+
+        val obj = json.parseToJsonElement(raw).jsonObject
+        assertEquals("s-ext", obj["id"]!!.jsonPrimitive.content)
+        assertTrue(obj["ok"]!!.jsonPrimitive.boolean)
+        val data = obj["data"]!!.jsonObject
+        assertEquals("trk-77", data["trackId"]!!.jsonPrimitive.content)
+        assertEquals("spotify:album:alb-77", data["contextUri"]!!.jsonPrimitive.content)
+        assertEquals(64000L, data["progressMs"]!!.jsonPrimitive.long)
+        assertEquals(382000L, data["durationMs"]!!.jsonPrimitive.long)
+        assertTrue(data["isSaved"]!!.jsonPrimitive.boolean)
+        assertEquals("Galaxy A56", data["deviceName"]!!.jsonPrimitive.content)
+        assertTrue(data["canPrev"]!!.jsonPrimitive.boolean)
+        assertFalse(data["canNext"]!!.jsonPrimitive.boolean)
+    }
+
+    @Test
+    fun `CMD_TOGGLE_SAVED dispatches PUT and DELETE and returns updated isSaved boolean`() {
+        server.enqueue(MockResponse().setResponseCode(200))
+        server.enqueue(MockResponse().setResponseCode(200))
+
+        val saveRaw = savedProtocol.handleRequest(
+            """{"id":"sav-1","action":"CMD_TOGGLE_SAVED","payload":{"trackId":"trk-1","save":true}}"""
+        )
+        assertTrue(saveRaw.toByteArray(StandardCharsets.UTF_8).size < 4096)
+        val saveObj = json.parseToJsonElement(saveRaw).jsonObject
+        assertEquals("sav-1", saveObj["id"]!!.jsonPrimitive.content)
+        assertTrue(saveObj["ok"]!!.jsonPrimitive.boolean)
+        assertTrue(saveObj["data"]!!.jsonObject["isSaved"]!!.jsonPrimitive.boolean)
+        val putReq = server.takeRequest()
+        assertEquals("PUT", putReq.method)
+        assertEquals("/v1/me/tracks?ids=trk-1", putReq.path)
+
+        val unsaveRaw = savedProtocol.handleRequest(
+            """{"id":"sav-2","action":"CMD_TOGGLE_SAVED","payload":{"trackId":"trk-1","save":false}}"""
+        )
+        val unsaveObj = json.parseToJsonElement(unsaveRaw).jsonObject
+        assertEquals("sav-2", unsaveObj["id"]!!.jsonPrimitive.content)
+        assertTrue(unsaveObj["ok"]!!.jsonPrimitive.boolean)
+        assertFalse(unsaveObj["data"]!!.jsonObject["isSaved"]!!.jsonPrimitive.boolean)
+        val delReq = server.takeRequest()
+        assertEquals("DELETE", delReq.method)
+        assertEquals("/v1/me/tracks?ids=trk-1", delReq.path)
+    }
+
+    @Test
+    fun `CMD_TOGGLE_SAVED validates payload and maps 403 to NOT_AUTHENTICATED`() {
+        val invalidPayloads = listOf(
+            """{"id":"bad-s1","action":"CMD_TOGGLE_SAVED","payload":{}}""",
+            """{"id":"bad-s2","action":"CMD_TOGGLE_SAVED","payload":{"trackId":"   ","save":true}}""",
+            """{"id":"bad-s3","action":"CMD_TOGGLE_SAVED","payload":{"trackId":"trk-1"}}""",
+            """{"id":"bad-s4","action":"CMD_TOGGLE_SAVED","payload":{"trackId":"trk-1","save":"true"}}""",
+        )
+        invalidPayloads.forEach { rawReq ->
+            val obj = json.parseToJsonElement(savedProtocol.handleRequest(rawReq)).jsonObject
+            assertFalse(obj["ok"]!!.jsonPrimitive.boolean)
+            assertEquals("BAD_REQUEST", obj["error"]!!.jsonPrimitive.content)
+        }
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(403)
+                .setBody("""{"error":{"status":403,"message":"Insufficient client scope"}}""")
+        )
+        val forbiddenObj = json.parseToJsonElement(
+            savedProtocol.handleRequest(
+                """{"id":"forb-1","action":"CMD_TOGGLE_SAVED","payload":{"trackId":"trk-1","save":true}}"""
+            )
+        ).jsonObject
+        assertEquals("forb-1", forbiddenObj["id"]!!.jsonPrimitive.content)
+        assertFalse(forbiddenObj["ok"]!!.jsonPrimitive.boolean)
+        assertEquals("NOT_AUTHENTICATED", forbiddenObj["error"]!!.jsonPrimitive.content)
     }
 
     private class MutableTokenProvider : AccessTokenProvider {

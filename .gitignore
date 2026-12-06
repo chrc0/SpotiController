@@ -19,12 +19,14 @@ local.properties
 *.csr
 *.cer
 *.p7b
+**/agconnect-services.json
 captures/
 .externalNativeBuild/
 .cxx/
 
 # HarmonyOS / DevEco Studio
 .hvigor/
+.cache/
 oh_modules/
 **/.preview/
 **/build/
