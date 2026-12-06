@@ -3,6 +3,46 @@ import { PEER_CONFIG } from './peerConfig.js';
 
 export const DEFAULT_TIMEOUT_MS = 5000;
 
+function makePromise(executor) {
+    if (typeof Promise === 'function') {
+        return new Promise(executor);
+    }
+    let settled = false;
+    let value = undefined;
+    const listeners = [];
+    function resolve(res) {
+        if (settled) {
+            return;
+        }
+        settled = true;
+        value = res;
+        for (let i = 0; i < listeners.length; i += 1) {
+            listeners[i](value);
+        }
+        listeners.length = 0;
+    }
+    executor(resolve);
+    return {
+        then: function (onFulfilled) {
+            if (typeof onFulfilled !== 'function') {
+                return this;
+            }
+            if (settled) {
+                onFulfilled(value);
+            } else {
+                listeners.push(onFulfilled);
+            }
+            return this;
+        }
+    };
+}
+
+function makeResolved(val) {
+    return makePromise(function (resolve) {
+        resolve(val);
+    });
+}
+
 function extractRawMessage(msg) {
     if (typeof msg === 'string') {
         return msg;
@@ -206,7 +246,7 @@ export function createP2pBridge(options) {
 
     function sendCommand(action, payload, options) {
         if (typeof action !== 'string' || action.trim().length === 0) {
-            return Promise.resolve({ ok: false, data: null, error: 'BAD_REQUEST' });
+            return makeResolved({ ok: false, data: null, error: 'BAD_REQUEST' });
         }
 
         const normalizedAction = action.trim();
@@ -214,9 +254,9 @@ export function createP2pBridge(options) {
 
         if (activeRequest) {
             if (isBackground) {
-                return Promise.resolve({ ok: false, data: null, error: 'BUSY' });
+                return makeResolved({ ok: false, data: null, error: 'BUSY' });
             }
-            return new Promise(function (resolve) {
+            return makePromise(function (resolve) {
                 if (queuedRequest) {
                     const displaced = queuedRequest;
                     queuedRequest = null;
@@ -230,7 +270,7 @@ export function createP2pBridge(options) {
             });
         }
 
-        return new Promise(function (resolve) {
+        return makePromise(function (resolve) {
             dispatchRequest(normalizedAction, payload || {}, resolve);
         });
     }

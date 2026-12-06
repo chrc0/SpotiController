@@ -2,11 +2,17 @@ import { p2pBridge } from './common/p2pBridge.js';
 
 export default {
     onCreate() {
-        console.info('SpotiController Watch onCreate');
-        p2pBridge.init();
+        try {
+            p2pBridge.init();
+        } catch (_err) {
+            // Safe no-op in Previewer when native WearEngine is unavailable
+        }
     },
     onDestroy() {
-        console.info('SpotiController Watch onDestroy');
-        p2pBridge.destroy();
+        try {
+            p2pBridge.destroy();
+        } catch (_err) {
+            // Safe no-op in Previewer
+        }
     }
 };
